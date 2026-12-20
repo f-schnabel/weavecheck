@@ -1,0 +1,16 @@
+# Orders from an XML API, mapped to JSON. Passes every hand-written test with two orders.
+script = "transform.dwl"
+
+[types]
+Order = "{id: Number, customer: String, note?: String}"
+
+[inputs.payload]
+mime = "application/xml"
+type = "{orders: {order: Array<Order>}}"
+
+[output]
+type = "Array<{id: Number, customer: String}>"
+
+[[property]]
+name = "one row per order"
+expr = "sizeOf(out) == sizeOf(payload.orders.*order default [])"

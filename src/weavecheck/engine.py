@@ -1,0 +1,155 @@
+"""A persistent DataWeave engine: `java/Worker.java` on the jars of a DataWeave runtime, one JSON line per call."""
+
+import base64
+import contextlib
+import json
+import os
+import queue
+import shutil
+import subprocess
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal, Self
+
+WORKER = Path(__file__).with_name("java") / "Worker.java"
+type Status = Literal["OK", "COMPILE", "RUNTIME", "TIMEOUT"]
+
+
+@dataclass(frozen=True)
+class Input:
+    name: str
+    mime: str
+    data: bytes
+
+
+@dataclass(frozen=True)
+class Result:
+    status: Status
+    mime: str = ""
+    data: bytes = b""
+    error: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.status == "OK"
+
+    def describe(self) -> str:
+        if not self.ok:
+            lines = [line.rstrip() for line in self.error.splitlines() if line.strip()][:6]
+            return f"{self.status}: " + "\n".join(lines)
+        text = self.data.decode("utf-8", errors="replace")
+        if self.mime == "application/json":
+            with contextlib.suppress(ValueError):
+                text = json.dumps(json.loads(text), ensure_ascii=False)
+        return f"{self.mime}: {text if len(text) <= 400 else text[:397] + '...'}"
+
+
+class EngineError(RuntimeError):
+    pass
+
+
+def find_lib(path: str | None) -> Path:
+    """The folder of DataWeave jars: given, from `WEAVECHECK_DW_LIB`, or inside a Mule runtime folder."""
+    given = path or os.environ.get("WEAVECHECK_DW_LIB")
+    if not given:
+        raise EngineError("No DataWeave jars: pass --dw-lib or set WEAVECHECK_DW_LIB (a Mule runtime or its weave lib)")
+    folder = Path(given)
+    if any(folder.glob("runtime-2*.jar")):
+        return folder
+    libs = sorted(folder.glob("services/mule-service-weave-*/lib"))
+    if not libs:
+        raise EngineError(f"No DataWeave runtime jars in {folder}")
+    return libs[-1]
+
+
+class Engine:
+    """Evaluates scripts in one JVM; restarts it after a timeout."""
+
+    def __init__(self, lib: Path, timeout: float = 10.0) -> None:
+        self.lib = lib
+        self.timeout = timeout
+        self.process: subprocess.Popen[str] | None = None
+        self.lines: queue.Queue[str | None] = queue.Queue()
+
+    def __enter__(self) -> Self:
+        self._start()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def _start(self) -> None:
+        java_home = os.environ.get("JAVA_HOME")
+        java = str(Path(java_home, "bin", "java")) if java_home else shutil.which("java") or "java"
+        self.process = subprocess.Popen(
+            [
+                java,
+                "-Duser.language=en",
+                "-Duser.country=US",
+                "-Dfile.encoding=UTF-8",
+                "-cp",
+                str(self.lib / "*"),
+                str(WORKER),
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+        )
+        self.lines = queue.Queue()
+        threading.Thread(target=self._pump, args=(self.process, self.lines), daemon=True).start()
+        ready = self._read(timeout=120)
+        if ready is None or json.loads(ready).get("status") != "READY":
+            raise EngineError(f"DataWeave worker failed to start on {self.lib}")
+
+    @staticmethod
+    def _pump(process: subprocess.Popen[str], lines: queue.Queue[str | None]) -> None:
+        assert process.stdout is not None
+        for line in process.stdout:
+            lines.put(line)
+        lines.put(None)
+
+    def _read(self, timeout: float) -> str | None:
+        try:
+            return self.lines.get(timeout=timeout)
+        except queue.Empty:
+            return None
+
+    def close(self) -> None:
+        if self.process is not None:
+            self.process.kill()
+            self.process.wait()
+            self.process = None
+
+    def run(self, script: str, inputs: list[Input]) -> Result:
+        if self.process is None:
+            self._start()
+        assert self.process is not None and self.process.stdin is not None
+        request = {
+            "script": script,
+            "inputs": [
+                {"name": i.name, "mime": i.mime, "data": base64.b64encode(i.data).decode("ascii")} for i in inputs
+            ],
+        }
+        self.process.stdin.write(json.dumps(request) + "\n")
+        self.process.stdin.flush()
+        line = self._read(self.timeout)
+        if line is None:
+            self.close()  # a hung or dead engine: the next call starts a fresh one
+            return Result("TIMEOUT", error=f"no result within {self.timeout:g} s")
+        response = json.loads(line)
+        return Result(
+            response["status"],
+            response.get("mime", ""),
+            base64.b64decode(response.get("data", "")),
+            response.get("error", ""),
+        )
+
+    def as_json(self, result: Result) -> Result:
+        """An OK result rewritten as JSON, for comparisons and type checks independent of the output format."""
+        if not result.ok or result.mime == "application/json":
+            return result
+        script = "%dw 2.0\noutput application/json\n---\nout"
+        return self.run(script, [Input("out", result.mime, result.data)])

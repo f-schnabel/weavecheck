@@ -1,0 +1,26 @@
+[project]
+name = "weavecheck"
+version = "0.1.0"
+description = "Property-based testing for DataWeave scripts on a real DataWeave engine"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = ["hypothesis>=6.140"]
+
+[project.scripts]
+weavecheck = "weavecheck.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.13"]
+
+[build-system]
+requires = ["uv_build>=0.9,<0.10"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
