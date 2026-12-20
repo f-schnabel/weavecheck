@@ -1,0 +1,230 @@
+"""What weavecheck tests: a spec (`x.spec.dwl`, optionally of a script `x.dwl`), or each function of a module.
+
+A spec is a DataWeave script. Its `input` directives say which inputs to generate; its body is a function from the
+script's output (first parameter, its type the output contract) and the `--against` script's output (optional second
+parameter) to an object of named checks that must all be `true`. A spec without a script takes no parameters and
+tests whatever its body calls, typically module functions.
+"""
+
+import json
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from hypothesis import strategies as st
+
+from weavecheck import dwl
+from weavecheck.engine import Engine, Input, Result
+from weavecheck.formats import Format, UnsupportedType, encode, strategy, validate
+from weavecheck.types import Opaque, Prim, Type, Value, from_description, mismatch, show
+
+type Values = dict[str, Value]
+type Checks = dict[str, str | None]  # check name: why it failed, or None
+RUNS = "runs without errors"
+ACTUAL, EXPECTED = "weavecheckActual", "weavecheckExpected"
+
+
+class SpecError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class Generated:
+    name: str
+    format: Format
+    type: Type
+    properties: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass
+class Runner:
+    """Runs scripts on the engine, once per script and inputs."""
+
+    engine: Engine
+    cache: dict[tuple[str, tuple[Input, ...]], Result] = field(default_factory=dict)
+
+    def run(self, script: str, inputs: list[Input], *, what: str) -> Result:
+        key = (script, tuple(inputs))
+        if key not in self.cache:
+            if len(self.cache) > 10_000:
+                self.cache.clear()
+            result = self.engine.run(script, inputs)
+            if result.status == "COMPILE":
+                raise SpecError(f"{what} does not compile:\n{result.error}")
+            self.cache[key] = result
+        return self.cache[key]
+
+    def json(self, result: Result) -> tuple[Value, str | None]:
+        """An OK result's value as JSON, or why it cannot be read as JSON."""
+        converted = self.engine.as_json(result)
+        if not converted.ok:
+            return None, f"output cannot be read as JSON: {converted.describe()}"
+        return json.loads(converted.data), None
+
+
+@dataclass(frozen=True)
+class Target:
+    """Generated inputs and the checks to run on them."""
+
+    name: str
+    generated: tuple[Generated, ...]
+
+    def strategy(self) -> st.SearchStrategy[Values]:
+        return st.fixed_dictionaries({g.name: strategy(g.type, g.format) for g in self.generated})
+
+    def inputs(self, values: Values) -> list[Input]:
+        return [Input(g.name, g.format, encode(values[g.name], g.type, g.format), g.properties) for g in self.generated]
+
+    def output(self, runner: Runner, values: Values) -> Result | None:
+        return None
+
+    def checks(self, runner: Runner, values: Values) -> Checks:
+        raise NotImplementedError
+
+
+@dataclass(frozen=True)
+class SpecTarget(Target):
+    spec: dwl.Source
+    script: str | None
+    against: str | None
+    output_type: Type | None  # None: the body takes no output
+    arity: int
+
+    def output(self, runner: Runner, values: Values) -> Result | None:
+        if self.script is None:
+            return None
+        return runner.run(self.script, self.inputs(values), what="the script")
+
+    def checks(self, runner: Runner, values: Values) -> Checks:
+        inputs = self.inputs(values)
+        checks: Checks = {}
+        arguments: list[Input] = []
+        if self.script is not None:
+            actual = runner.run(self.script, inputs, what="the script")
+            checks[RUNS] = None if actual.ok else actual.describe()
+            if not actual.ok:
+                return checks
+            if self.output_type is not None and _checkable(self.output_type):
+                value, unreadable = runner.json(actual)
+                reason = unreadable or mismatch(value, self.output_type)
+                checks[f"output is {show(self.output_type)}"] = reason
+                if reason is not None:
+                    return checks  # the body's parameter type rejects this output too
+            arguments.append(Input(ACTUAL, actual.mime, actual.data))
+            if self.against is not None:
+                expected = runner.run(self.against, inputs, what="the --against script")
+                if not expected.ok:
+                    return checks  # nothing to compare with
+                arguments.append(Input(EXPECTED, expected.mime, expected.data))
+        names = [ACTUAL, EXPECTED][: self.arity]
+        result = runner.run(dwl.spec_call(self.spec, names), inputs + arguments[: self.arity], what="the spec")
+        if not result.ok:
+            checks["checks evaluate"] = result.describe()
+            return checks
+        value, unreadable = runner.json(result)
+        if unreadable or not isinstance(value, dict):
+            checks["checks evaluate"] = unreadable or f"spec body must return an object of checks, got {value!r}"
+            return checks
+        for name, outcome in value.items():
+            checks[name] = None if outcome is True else f"is {json.dumps(outcome, ensure_ascii=False)}"
+        return checks
+
+
+@dataclass(frozen=True)
+class FunctionTarget(Target):
+    module: str
+    function: str
+    returns: Type
+
+    def output(self, runner: Runner, values: Values) -> Result | None:
+        return runner.run(self._call(), self.inputs(values), what=f"calling {self.function}")
+
+    def _call(self) -> str:
+        return dwl.function_call(self.module, self.function, [g.name for g in self.generated])
+
+    def checks(self, runner: Runner, values: Values) -> Checks:
+        result = self.output(runner, values)
+        assert result is not None
+        checks: Checks = {RUNS: None if result.ok else result.describe()}
+        if result.ok and _checkable(self.returns):
+            value, unreadable = runner.json(result)
+            checks[f"returns {show(self.returns)}"] = unreadable or mismatch(value, self.returns)
+        return checks
+
+
+def _checkable(type_: Type) -> bool:
+    return type_ != Prim("Any") and not isinstance(type_, Opaque)
+
+
+def spec_target(runner: Runner, path: Path, against: Path | None) -> SpecTarget:
+    spec = dwl.Source.read(path)
+    if spec.body is None:
+        raise SpecError(f"{path}: a spec needs a body: a function returning an object of checks")
+    directives = spec.inputs()
+    dummy = [Input(d.name, "application/json", b"null") for d in directives]
+    described = runner.run(dwl.spec_introspection(spec), dummy, what=f"spec {path}")
+    if not described.ok:
+        raise SpecError(f"{path}: {described.describe()}")
+    info: dict[str, Any] = json.loads(described.data)
+    signature = info["signature"]
+    if signature is None:
+        raise SpecError(f"{path}: the body must be a function, as `(x: OutputType) -> {{check: ...}}`")
+    params = signature["params"]
+    script_path = path.with_name(path.name.removesuffix(".spec.dwl") + ".dwl")
+    script = script_path.read_text(encoding="utf-8") if script_path.is_file() else None
+    if script is not None and dwl.Source.read(script_path).body is None:
+        script = None  # a module: the spec tests its functions itself
+    if script is None and params:
+        raise SpecError(f"{path}: the body takes the script's output, but there is no script {script_path.name}")
+    if len(params) > 2:
+        raise SpecError(f"{path}: the body takes at most two parameters: the output and the --against output")
+    if len(params) == 2 and against is None:
+        raise SpecError(f"{path}: the body's second parameter needs --against OLD_SCRIPT")
+    generated = []
+    for directive in directives:
+        type_ = from_description(info["inputs"][directive.name])
+        try:
+            fmt = Format(directive.mime)
+            validate(type_, fmt)
+        except (UnsupportedType, ValueError) as error:
+            raise SpecError(f"{path}: input {directive.name}: {error}") from error
+        generated.append(Generated(directive.name, fmt, type_, tuple(directive.properties.items())))
+    return SpecTarget(
+        name=str(path),
+        generated=tuple(generated),
+        spec=spec,
+        script=script,
+        against=against.read_text(encoding="utf-8") if against and len(params) == 2 else None,
+        output_type=from_description(params[0]["type"]) if params else None,
+        arity=len(params),
+    )
+
+
+def function_targets(runner: Runner, path: Path, root: Path) -> Iterator[FunctionTarget | str]:
+    """A target per testable public function of a module, or a note on why a function is skipped."""
+    source = dwl.Source.read(path)
+    module = dwl.module_name(path, root)
+    functions, overloaded = source.functions()
+    for name in overloaded:
+        yield f"{module}::{name}: skipped, overloaded"
+    if not functions:
+        return
+    described = runner.run(dwl.module_introspection(module, functions), [], what=f"module {module}")
+    if not described.ok:
+        raise SpecError(f"{path}: {described.describe()}")
+    for name, signature in json.loads(described.data).items():
+        params = [p for p in signature["params"] if not p["optional"]]
+        types = [from_description(p["type"]) for p in params]
+        if untyped := [p["name"] for p, t in zip(params, types, strict=True) if t == Prim("Any")]:
+            yield f"{module}::{name}: skipped, untyped parameter {untyped[0]} (annotate it to test)"
+            continue
+        try:
+            for type_ in types:
+                validate(type_, Format.DW)
+        except UnsupportedType as error:
+            yield f"{module}::{name}: skipped, {error}"
+            continue
+        names = [p["name"] if p["name"] != name else f"arg{i}" for i, p in enumerate(params)]
+        generated = tuple(Generated(n, Format.DW, t) for n, t in zip(names, types, strict=True))
+        yield FunctionTarget(f"{module}::{name}", generated, module, name, from_description(signature["returns"]))

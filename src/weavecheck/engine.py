@@ -21,6 +21,7 @@ class Input:
     name: str
     mime: str
     data: bytes
+    properties: tuple[tuple[str, str], ...] = ()  # reader properties
 
 
 @dataclass(frozen=True)
@@ -66,8 +67,9 @@ def find_lib(path: str | None) -> Path:
 class Engine:
     """Evaluates scripts in one JVM; restarts it after a timeout."""
 
-    def __init__(self, lib: Path, timeout: float = 10.0) -> None:
+    def __init__(self, lib: Path, modules: list[Path] | None = None, timeout: float = 10.0) -> None:
         self.lib = lib
+        self.modules = modules or []
         self.timeout = timeout
         self.process: subprocess.Popen[str] | None = None
         self.lines: queue.Queue[str | None] = queue.Queue()
@@ -89,7 +91,7 @@ class Engine:
                 "-Duser.country=US",
                 "-Dfile.encoding=UTF-8",
                 "-cp",
-                str(self.lib / "*"),
+                os.pathsep.join([str(self.lib / "*"), *map(str, self.modules)]),
                 str(WORKER),
             ],
             stdin=subprocess.PIPE,
@@ -130,7 +132,13 @@ class Engine:
         request = {
             "script": script,
             "inputs": [
-                {"name": i.name, "mime": i.mime, "data": base64.b64encode(i.data).decode("ascii")} for i in inputs
+                {
+                    "name": i.name,
+                    "mime": i.mime,
+                    "data": base64.b64encode(i.data).decode("ascii"),
+                    "properties": dict(i.properties),
+                }
+                for i in inputs
             ],
         }
         self.process.stdin.write(json.dumps(request) + "\n")

@@ -1,9 +1,0 @@
-# A "harmless" refactor: is new.dwl a drop-in replacement for old.dwl?
-script = "new.dwl"
-against = "old.dwl"
-
-[inputs.payload]
-type = "Array<{name: String | Null, active: Boolean}>"
-
-[output]
-type = "Array<String | Null>"

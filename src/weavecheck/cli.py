@@ -1,43 +1,82 @@
-"""`weavecheck SPEC.toml...`: property-test DataWeave scripts against generated inputs on a real DataWeave engine."""
+"""weavecheck PATH...: property-test DataWeave on generated inputs, on a real DataWeave engine.
+
+PATH is a spec (`x.spec.dwl`), a script with a spec next to it, a module (each typed public function is called with
+generated arguments and must return its declared type), or a folder (all specs in it).
+"""
 
 import argparse
 import json
 import sys
 from pathlib import Path
 
+from weavecheck import dwl
 from weavecheck.check import Outcome, check
 from weavecheck.engine import Engine, EngineError, find_lib
-from weavecheck.formats import Format
-from weavecheck.spec import SpecError, load
-
-EXTENSIONS = {Format.JSON: "json", Format.XML: "xml", Format.CSV: "csv"}
+from weavecheck.formats import EXTENSIONS, Format
+from weavecheck.targets import Runner, SpecError, Target, function_targets, spec_target
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="weavecheck", description=__doc__)
-    parser.add_argument("specs", nargs="+", type=Path, help="property spec files (TOML)")
-    parser.add_argument("--examples", type=int, default=200, help="examples per property (default 200)")
+    parser = argparse.ArgumentParser(
+        prog="weavecheck", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("paths", nargs="+", type=Path, help="specs, scripts, modules or folders")
+    parser.add_argument("--against", type=Path, help="old script: its output is the spec body's second argument")
+    parser.add_argument("--examples", type=int, default=200, help="examples per search (default 200)")
     parser.add_argument("--seed", type=int, default=0, help="random seed (default 0)")
     parser.add_argument("--dw-lib", help="DataWeave jars: a Mule runtime folder or its weave service lib")
+    parser.add_argument("--modules", type=Path, action="append", default=[], help="extra module root (repeatable)")
     parser.add_argument("--timeout", type=float, default=10.0, help="seconds per evaluation (default 10)")
     parser.add_argument("--save", type=Path, help="write each counterexample's inputs into this folder")
     args = parser.parse_args(argv)
     try:
-        specs = [load(path) for path in args.specs]
-        with Engine(find_lib(args.dw_lib), args.timeout) as engine:
-            failed = 0
-            for spec in specs:
-                print(f"{spec.path}")
-                for outcome in check(spec, engine, examples=args.examples, seed=args.seed):
-                    failed += not outcome.passed
-                    report(outcome)
-                    if args.save and not outcome.passed:
-                        save(outcome, args.save / spec.path.stem)
-    except (SpecError, EngineError) as error:
+        paths = [found for path in args.paths for found in _expand(path)]
+        if args.against and sum(_is_spec(p) for p in paths) != 1:
+            raise SpecError("--against needs exactly one spec")
+        roots = list(dict.fromkeys([*(p.resolve() for p in args.modules), *(dwl.module_root(p) for p in paths)]))
+        with Engine(find_lib(args.dw_lib), roots, args.timeout) as engine:
+            runner = Runner(engine)
+            failed = sum(_run(path, runner, args) for path in paths)
+    except (SpecError, EngineError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
-    print(f"\n{failed} propert{'y' if failed == 1 else 'ies'} failed" if failed else "\nall properties hold")
+    print(f"\n{failed} check{'' if failed == 1 else 's'} failed" if failed else "\nall checks hold")
     return 1 if failed else 0
+
+
+def _is_spec(path: Path) -> bool:
+    return path.name.endswith(".spec.dwl")
+
+
+def _expand(path: Path) -> list[Path]:
+    if path.is_dir():
+        return sorted(path.rglob("*.spec.dwl"))
+    if _is_spec(path) or dwl.Source.read(path).body is None:
+        return [path]
+    spec = path.with_name(path.stem + ".spec.dwl")
+    if not spec.is_file():
+        raise SpecError(f"{path} is a script without a spec; write {spec.name} next to it")
+    return [spec]
+
+
+def _run(path: Path, runner: Runner, args: argparse.Namespace) -> int:
+    targets: list[Target | str]
+    if _is_spec(path):
+        targets = [spec_target(runner, path, args.against)]
+    else:
+        targets = list(function_targets(runner, path, dwl.module_root(path)))
+    failed = 0
+    for target in targets:
+        if isinstance(target, str):
+            print(f"{target}", file=sys.stderr)
+            continue
+        print(target.name)
+        for outcome in check(target, runner, examples=args.examples, seed=args.seed):
+            failed += not outcome.passed
+            report(outcome)
+            if args.save and not outcome.passed:
+                save(outcome, args.save / Path(target.name).name.removesuffix(".spec.dwl").replace("::", "."))
+    return failed
 
 
 def report(outcome: Outcome) -> None:
@@ -45,7 +84,7 @@ def report(outcome: Outcome) -> None:
         print(f"  ok    {outcome.name}")
         return
     print(f"  FAIL  {outcome.name}")
-    for line in outcome.reason.splitlines():
+    for line in (outcome.reason or "").splitlines():
         print(f"        {line}")
     print("        minimal input:")
     for item in outcome.inputs:
@@ -57,11 +96,11 @@ def report(outcome: Outcome) -> None:
 
 
 def save(outcome: Outcome, folder: Path) -> None:
-    target = folder / "".join(c if c.isalnum() else "-" for c in outcome.name).strip("-")
+    target = folder / ("".join(c if c.isalnum() else "-" for c in outcome.name).strip("-") or "check")
     target.mkdir(parents=True, exist_ok=True)
     for item in outcome.inputs:
         (target / f"{item.name}.{EXTENSIONS.get(Format(item.mime), 'txt')}").write_bytes(item.data)
-    (target / "reason.txt").write_text(outcome.reason + "\n", encoding="utf-8", newline="\n")
+    (target / "reason.txt").write_text(f"{outcome.reason}\n", encoding="utf-8", newline="\n")
     (target / "values.json").write_text(json.dumps(outcome.counterexample, indent=2), encoding="utf-8", newline="\n")
 
 

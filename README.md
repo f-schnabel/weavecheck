@@ -1,7 +1,8 @@
 # weavecheck
 
-Property-based testing for DataWeave scripts. weavecheck generates inputs from a declared type, runs the script on a
-real DataWeave engine, and shrinks every failure to a minimal input (via [Hypothesis](https://hypothesis.works)).
+Property-based testing for DataWeave. weavecheck generates inputs from DataWeave types, runs scripts and module
+functions on a real DataWeave engine, and shrinks every failure to a minimal input (via
+[Hypothesis](https://hypothesis.works)). Specs are DataWeave too.
 
 Status: prototype.
 
@@ -12,42 +13,46 @@ Needs Java 17+ and the jars of a DataWeave runtime: a Mule runtime folder, or it
 
 ```sh
 uv sync
-uv run weavecheck examples/orders-xml/transform.toml --dw-lib PATH/TO/mule-runtime
-# or set WEAVECHECK_DW_LIB once; --examples N, --seed N, --save DIR (counterexample inputs as files)
+export WEAVECHECK_DW_LIB=PATH/TO/mule-runtime      # or --dw-lib
+uv run weavecheck examples/orders-xml               # all specs in a folder
+uv run weavecheck examples/modules/Strings.dwl      # every typed function of a module
+uv run weavecheck examples/refactor/new.spec.dwl --against examples/refactor/old.dwl
 ```
 
-Exit code: 0 all properties hold, 1 a property failed, 2 spec or engine error.
+Options: `--examples N`, `--seed N`, `--save DIR` (counterexample inputs as files), `--modules DIR` (extra import
+root; the nearest `src/main/resources`, else the file's folder, is one already). Exit code: 0 all checks hold,
+1 a check failed, 2 spec or engine error.
 
 ## Specs
 
-A TOML file next to the script; see the docstring of `src/weavecheck/spec.py`. Properties checked:
+`x.spec.dwl` next to the script `x.dwl` it tests:
 
-- **runs without errors** on every valid input (unless `allow_errors = true`)
-- **output conforms** to `[output] type` (output read as JSON, whatever its format)
-- **same output as `against`**: a refactored script against the old one
-- **`[[property]]`**: DataWeave expressions over the inputs and `out` that must be `true`
-
-Types use DataWeave syntax: `String`, `Number`, `Boolean`, `Null`, `Any`, `Object`, `Date`, `DateTime`,
-`LocalDateTime`, `Time`, `Array<T>`, `{k: T, k?: T}`, `{| closed |}`, unions, literals, `[types]` aliases.
-Inputs: `application/json`, `application/xml` (arrays become repeated elements), `application/csv`.
-
-## Example
-
-`examples/orders-xml/transform.dwl` maps `payload.orders.order` and passes a hand-written test with two orders.
-weavecheck finds, in seconds:
-
-```text
-  FAIL  runs without errors
-        RUNTIME: You called the function 'map' with these arguments:
-          1: Object ({id: "0",customer: null})
-        minimal input:
-          payload (application/xml):
-            <orders><order><id>0</id><customer></customer></order></orders>
-  FAIL  output conforms to its type
-        $: expected Array<{id: Number, customer: String}>, got null
-        minimal input:
-            <orders></orders>
+```dataweave
+%dw 2.0
+import * from types::Orders
+input payload: OrdersXml application/xml    // generated, passed to x.dwl
+output application/json
+---
+(rows: OrderRows) -> {                      // x.dwl's output; its type is the output contract
+    "one row per order": sizeOf(rows) == sizeOf(payload.orders.*order default []),
+}
 ```
+
+- `input` directives: the inputs to generate, their types and MIME types (`application/json`, `application/xml`
+  with arrays as repeated elements, `application/csv`; reader properties after the MIME type).
+- Body: a function returning an object of named checks, each must be `true`. Parameters count by position, names
+  are free: the script's output, then (optional) the `--against` script's output, e.g. `(x, old) -> {same: x == old}`.
+- Always checked: the script runs without errors, and its output conforms to the first parameter's type.
+- No script next to the spec (or a module there): the body takes no parameters and checks whatever it calls, e.g.
+  `() -> {idempotent: slug(slug(s)) == slug(s)}`.
+
+Types are read by the engine (`dw::core::Types`), so specs use full DataWeave type syntax and imported types.
+
+## Modules without specs
+
+`weavecheck Module.dwl` calls each public function with arguments generated from its parameter types (as DataWeave
+literals, so dates are real dates) and checks it runs and returns its declared type. Functions with untyped,
+function-typed or generic parameters, and overloads, are skipped with a note.
 
 ## Tests
 
@@ -55,7 +60,6 @@ weavecheck finds, in seconds:
 
 ## Next
 
-- Inputs typed from the script itself or from RAML/OAS/JSON Schema/XSD, instead of the spec.
-- XML attributes and namespaces, more formats (YAML, flat file), reader properties.
-- Run against several DataWeave versions to compare their results.
-- Mule flows: generated payloads through MUnit.
+- Inputs typed from RAML/OAS/JSON Schema/XSD; XML attributes and namespaces; more formats.
+- Function arguments for function-typed and generic parameters.
+- Compare several DataWeave versions; Mule flows via MUnit.

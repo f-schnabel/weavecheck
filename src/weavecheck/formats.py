@@ -9,13 +9,17 @@ from xml.sax.saxutils import escape
 
 from hypothesis import strategies as st
 
-from weavecheck.types import Arr, Lit, Obj, Prim, Type, Union, Value, show
+from weavecheck.types import Arr, Lit, Obj, Opaque, Prim, Temporal, Type, Union, Value, generable, show
 
 
 class Format(StrEnum):
     JSON = "application/json"
     XML = "application/xml"
     CSV = "application/csv"
+    DW = "application/dw"  # DataWeave literals: function arguments, with real dates and times
+
+
+EXTENSIONS = {Format.JSON: "json", Format.XML: "xml", Format.CSV: "csv", Format.DW: "dwl"}
 
 
 class UnsupportedType(ValueError):
@@ -23,7 +27,9 @@ class UnsupportedType(ValueError):
 
 
 def validate(type_: Type, fmt: Format) -> None:
-    """Reject types the format cannot represent, before generating anything."""
+    """Reject types weavecheck cannot generate or the format cannot represent, before generating anything."""
+    if part := generable(type_):
+        raise UnsupportedType(f"cannot generate {part} values (in {show(type_)})")
     if fmt is Format.XML:
         if not (isinstance(type_, Obj) and len(type_.fields) == 1 and not type_.fields[0].optional):
             raise UnsupportedType(f"XML input needs one root element, as `{{root: ...}}`, not {show(type_)}")
@@ -67,8 +73,7 @@ def _scalar(type_: Type) -> bool:
 
 
 def _text(fmt: Format) -> st.SearchStrategy[str]:
-    # XML 1.0 cannot carry control characters other than tab/newline; CR is normalized away on read.
-    if fmt is Format.XML:
+    if fmt is Format.XML:  # XML 1.0 cannot carry control characters other than tab/newline
         characters = st.characters(exclude_categories=("Cs", "Cn", "Cc")) | st.sampled_from("\t\n")
     else:
         characters = st.characters(exclude_categories=("Cs", "Cn"))
@@ -81,10 +86,11 @@ def _keys(fmt: Format) -> st.SearchStrategy[str]:
 
 NUMBERS: st.SearchStrategy[Value] = st.integers() | st.floats(allow_nan=False, allow_infinity=False)
 TEMPORAL: dict[str, st.SearchStrategy[Value]] = {
-    "Date": st.dates().map(lambda d: d.isoformat()),
-    "DateTime": st.datetimes(timezones=st.just(UTC)).map(lambda d: d.isoformat().replace("+00:00", "Z")),
-    "LocalDateTime": st.datetimes().map(lambda d: d.isoformat()),
-    "Time": st.times().map(lambda t: t.isoformat()),
+    "Date": st.dates().map(lambda d: Temporal(d.isoformat())),
+    "DateTime": st.datetimes(timezones=st.just(UTC)).map(lambda d: Temporal(d.isoformat().replace("+00:00", "Z"))),
+    "LocalDateTime": st.datetimes().map(lambda d: Temporal(d.isoformat())),
+    "Time": st.times(timezones=st.just(UTC)).map(lambda t: Temporal(t.isoformat().replace("+00:00", "Z"))),
+    "LocalTime": st.times().map(lambda t: Temporal(t.isoformat())),
 }
 
 
@@ -105,6 +111,8 @@ def strategy(type_: Type, fmt: Format) -> st.SearchStrategy[Value]:
             return st.dictionaries(_keys(fmt), _any(fmt), max_size=4)
         case Prim(name):
             return TEMPORAL[name]
+        case Opaque(name):
+            raise UnsupportedType(f"cannot generate {name} values")
         case Lit(value):
             return st.just(value)
         case Arr(item):
@@ -121,9 +129,9 @@ def strategy(type_: Type, fmt: Format) -> st.SearchStrategy[Value]:
 
 
 def _any(fmt: Format) -> st.SearchStrategy[Value]:
-    scalars = st.none() | st.booleans() | NUMBERS | _text(fmt)
     if fmt is Format.XML:  # no arrays in arrays, and no way to tell an array of one from its item
         return st.recursive(_text(fmt), lambda inner: st.dictionaries(_keys(fmt), inner, max_size=3), max_leaves=8)
+    scalars = st.none() | st.booleans() | NUMBERS | _text(fmt)
     return st.recursive(
         scalars,
         lambda inner: st.lists(inner, max_size=3) | st.dictionaries(_keys(fmt), inner, max_size=3),
@@ -132,21 +140,47 @@ def _any(fmt: Format) -> st.SearchStrategy[Value]:
 
 
 def encode(value: Value, type_: Type, fmt: Format) -> bytes:
-    if fmt is Format.JSON:
-        return json.dumps(value, ensure_ascii=False).encode()
-    if fmt is Format.XML:
-        assert isinstance(value, dict) and len(value) == 1
-        [(root, content)] = value.items()
-        return ('<?xml version="1.0" encoding="UTF-8"?>\n' + _element(root, content)).encode()
-    assert isinstance(type_, Arr) and isinstance(type_.item, Obj) and isinstance(value, list)
-    columns = [field.key for field in type_.item.fields]
-    out = io.StringIO()
-    writer = csv.writer(out, lineterminator="\n")
-    writer.writerow(columns)
-    for row in value:
-        assert isinstance(row, dict)
-        writer.writerow([_scalar_text(row.get(column)) for column in columns])
-    return out.getvalue().encode()
+    match fmt:
+        case Format.JSON:
+            return json.dumps(value, ensure_ascii=False).encode()
+        case Format.DW:
+            return dw_literal(value).encode()
+        case Format.XML:
+            assert isinstance(value, dict) and len(value) == 1
+            [(root, content)] = value.items()
+            return ('<?xml version="1.0" encoding="UTF-8"?>\n' + _element(root, content)).encode()
+        case Format.CSV:
+            assert isinstance(type_, Arr) and isinstance(type_.item, Obj) and isinstance(value, list)
+            columns = [field.key for field in type_.item.fields]
+            out = io.StringIO()
+            writer = csv.writer(out, lineterminator="\n")
+            writer.writerow(columns)
+            for row in value:
+                assert isinstance(row, dict)
+                writer.writerow([_scalar_text(row.get(column)) for column in columns])
+            return out.getvalue().encode()
+
+
+def dw_literal(value: Value) -> str:
+    match value:
+        case None:
+            return "null"
+        case bool():
+            return str(value).lower()
+        case int() | float():
+            return repr(value)
+        case Temporal():
+            return f"|{value}|"
+        case str():
+            return _dw_string(value)
+        case list():
+            return "[" + ", ".join(dw_literal(item) for item in value) + "]"
+        case dict():
+            return "{" + ", ".join(f"{_dw_string(k)}: {dw_literal(v)}" for k, v in value.items()) + "}"
+
+
+def _dw_string(text: str) -> str:
+    return json.dumps(text, ensure_ascii=False).replace("$", "\\$")  # `$` starts interpolation in DataWeave strings
 
 
 def _element(name: str, value: Value) -> str:

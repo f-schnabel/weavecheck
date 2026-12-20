@@ -6,38 +6,51 @@ from pathlib import Path
 
 import pytest
 
+from weavecheck import dwl
 from weavecheck.check import check
 from weavecheck.engine import Engine, find_lib
-from weavecheck.spec import load
+from weavecheck.targets import FunctionTarget, Runner, function_targets, spec_target
 
 EXAMPLES = Path(__file__).parents[1] / "examples"
 pytestmark = pytest.mark.skipif(not os.environ.get("WEAVECHECK_DW_LIB"), reason="WEAVECHECK_DW_LIB not set")
 
 
 @pytest.fixture(scope="module")
-def engine() -> Iterator[Engine]:
-    with Engine(find_lib(None)) as running:
-        yield running
+def runner() -> Iterator[Runner]:
+    roots = [EXAMPLES / "orders-xml", EXAMPLES / "modules"]
+    with Engine(find_lib(None), roots) as engine:
+        yield Runner(engine)
 
 
-def failures(engine: Engine, spec: str) -> dict[str, str]:
-    outcomes = check(load(EXAMPLES / spec), engine, examples=100, seed=0)
-    return {o.name: o.reason for o in outcomes if not o.passed}
+def failures(runner: Runner, spec: str, against: str | None = None) -> dict[str, str]:
+    target = spec_target(runner, EXAMPLES / spec, EXAMPLES / against if against else None)
+    return {o.name: o.reason or "" for o in check(target, runner, examples=100, seed=0) if not o.passed}
 
 
-def test_finds_single_element_and_empty_xml_bugs(engine: Engine) -> None:
-    found = failures(engine, "orders-xml/transform.toml")
+def test_finds_single_element_and_empty_xml_bugs(runner: Runner) -> None:
+    found = failures(runner, "orders-xml/transform.spec.dwl")
+    assert set(found) == {"runs without errors", "output is Array<{id: Number, customer: String}>"}
     assert "map" in found["runs without errors"]  # one <order> reads as an object, not an array
-    assert found["output conforms to its type"].endswith("got null")  # no <order> at all
-    assert set(found) == {"runs without errors", "output conforms to its type", "one row per order"}
+    assert found["output is Array<{id: Number, customer: String}>"].endswith("got null")  # no <order> at all
 
 
-def test_fixed_script_holds(engine: Engine) -> None:
-    assert failures(engine, "orders-xml/fixed.toml") == {}
+def test_fixed_script_holds(runner: Runner) -> None:
+    assert failures(runner, "orders-xml/fixed.spec.dwl") == {}
 
 
-def test_finds_refactor_difference(engine: Engine) -> None:
-    found = failures(engine, "refactor/refactor.toml")
-    assert found == {
-        "same output as `against`": "script gives application/json: []\nagainst gives application/json: [null]"
-    }
+def test_against_binds_old_output(runner: Runner) -> None:
+    assert failures(runner, "refactor/new.spec.dwl", "refactor/old.dwl") == {"same as old": "is false"}
+
+
+def test_module_spec_without_script(runner: Runner) -> None:
+    assert failures(runner, "modules/Strings.spec.dwl") == {"no leading dash": "is false"}
+
+
+def test_module_functions_from_signatures(runner: Runner) -> None:
+    path = EXAMPLES / "modules/Strings.dwl"
+    targets = list(function_targets(runner, path, dwl.module_root(path)))
+    assert "Strings::shout: skipped, untyped parameter s (annotate it to test)" in targets
+    percent = next(t for t in targets if isinstance(t, FunctionTarget) and t.function == "percent")
+    [failed] = [o for o in check(percent, runner, examples=100, seed=0) if not o.passed]
+    assert "Division by zero" in (failed.reason or "")
+    assert [i.name for i in failed.inputs] == ["part", "total"]
