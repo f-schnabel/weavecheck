@@ -9,7 +9,7 @@ from weavecheck import dwl
 from weavecheck.check import check
 from weavecheck.engine import Engine, find_lib
 from weavecheck.targets import FunctionTarget, Runner, function_targets, spec_target
-from weavecheck.types import Tagged
+from weavecheck.values import Tagged
 
 EXAMPLES = Path(__file__).parents[1] / "examples"
 

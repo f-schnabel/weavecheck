@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Literal, Self
 
 from weavecheck import download
-from weavecheck.types import read_json, to_json
+from weavecheck.values import read_json, to_json
 
 WORKER = Path(__file__).with_name("java") / "Worker.java"
 type Status = Literal["OK", "COMPILE", "RUNTIME", "TIMEOUT"]

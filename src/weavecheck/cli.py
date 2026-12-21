@@ -19,7 +19,7 @@ from weavecheck.engine import Engine, EngineError, find_lib
 from weavecheck.formats import EXTENSIONS, Format
 from weavecheck.junit import Suite
 from weavecheck.targets import Runner, SpecError, Target, function_targets, spec_target
-from weavecheck.types import plain
+from weavecheck.values import plain
 
 
 def main(argv: list[str] | None = None) -> int:

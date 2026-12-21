@@ -15,9 +15,11 @@ from typing import Any
 from hypothesis import strategies as st
 
 from weavecheck import dwl
+from weavecheck.encode import encode
 from weavecheck.engine import Engine, Input, Result
-from weavecheck.formats import Format, UnsupportedType, encode, strategy, validate
-from weavecheck.types import Opaque, Prim, Type, Value, from_description, mismatch, read_json, show, to_json
+from weavecheck.formats import Format, UnsupportedType, strategy, validate
+from weavecheck.types import Opaque, Prim, Type, from_description, mismatch, show
+from weavecheck.values import Value, read_json, to_json
 
 type Values = dict[str, Value]
 type Checks = dict[str, str | None]  # check name: why it failed, or None

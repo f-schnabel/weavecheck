@@ -1,48 +1,15 @@
-"""DataWeave types as the engine describes them (`dw::core::Types`, see `dwl.DESCRIBE`), the values weavecheck
-generates for them, and checking values against types."""
+"""DataWeave types as the engine describes them (`dw::core::Types`, see the `weavecheck::Describe` module), and
+checking values against them."""
 
 import json
 import re
-import sys
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from decimal import Decimal
-from fractions import Fraction
 from typing import Any
 
-type Value = bool | int | float | Decimal | str | Tagged | Element | Repeated | list[Value] | dict[str, Value] | None
-
-
-@dataclass(frozen=True)
-class Tagged:
-    """A value JSON has no type for: a temporal, period or time zone (ISO text), a binary (base64 text) or a range
-    (`[from, to]`). Written as text where a format has no such type, as a DataWeave value elsewhere."""
-
-    kind: str
-    value: str | tuple[int, int]
-
-    @property
-    def text(self) -> str:
-        return f"{self.value[0]} to {self.value[1]}" if isinstance(self.value, tuple) else self.value
-
-
-class Element(dict[str, Value]):
-    """A value with XML attributes: `{"attributes": {...}, "value": ...}`."""
-
-
-class Repeated(list[Value]):
-    """The values of a key that occurs several times in one object (`key*:` in a type, repeated XML elements)."""
-
-
-class QName(str):
-    """An object key with an XML namespace."""
-
-    __slots__ = ("namespace",)
-    namespace: str | None
-
-    def __new__(cls, name: str, namespace: str | None = None) -> QName:
-        key = super().__new__(cls, name)
-        key.namespace = namespace
-        return key
+from weavecheck.limits import KEYWORDS, NO_LIMITS, InvalidLimits, Limits
+from weavecheck.values import Repeated, Value, is_number, occurrences, to_json
 
 
 @dataclass(frozen=True)
@@ -50,7 +17,7 @@ class Prim:
     """`String`, `Number`, `Boolean`, `Null`, `Any`, `Object` (any object) or a type in `TAGGED`."""
 
     name: str
-    limits: Limits = ()  # Number, String: JSON Schema keywords from type metadata, e.g. `Number {minimum: 0}`
+    limits: Limits = NO_LIMITS  # Number, String: e.g. `Number {minimum: 0}`
 
 
 @dataclass(frozen=True)
@@ -68,7 +35,7 @@ class Lit:
 @dataclass(frozen=True)
 class Arr:
     item: Type
-    limits: Limits = ()  # `minItems`, `maxItems`
+    limits: Limits = NO_LIMITS  # `minItems`, `maxItems`
 
 
 @dataclass(frozen=True)
@@ -105,13 +72,6 @@ class Ref:
 
 
 type Type = Prim | Opaque | Lit | Arr | Obj | Union | Ref
-type Limits = tuple[tuple[str, Any], ...]
-
-KEYWORDS = {  # type metadata weavecheck generates and checks by; other metadata (`format`, `class`...) is ignored
-    "Number": ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"),
-    "String": ("minLength", "maxLength", "pattern"),
-    "Array": ("minItems", "maxItems"),
-}
 
 TEMPORAL = {
     "Date": r"[+-]?\d{4,}-\d{2}-\d{2}",
@@ -184,88 +144,15 @@ def _read(description: dict[str, Any], named: dict[str, Type], refs: list[Ref]) 
 
 
 def _limited(type_: Type, metadata: dict[str, Any]) -> Type:
-    kind = "Array" if isinstance(type_, Arr) else type_.name if isinstance(type_, Prim) else None
-    limits = tuple((k, metadata[k]) for k in KEYWORDS.get(kind or "", ()) if k in metadata)
-    if not limits:
+    kind = "Array" if isinstance(type_, Arr) else type_.name if isinstance(type_, Prim) else ""
+    keywords = tuple((k, metadata[k]) for k in KEYWORDS.get(kind, ()) if k in metadata)
+    if not keywords or not isinstance(type_, Prim | Arr):
         return type_
-    if problem := _invalid(limits):
-        return Opaque(f"{show(type_)} {_show_limits(limits)} ({problem})")
-    return Arr(type_.item, limits) if isinstance(type_, Arr) else Prim(type_.name, limits)  # type: ignore[union-attr]
-
-
-def _invalid(limits: Limits) -> str | None:
-    """Why `limits` describe no values (or none weavecheck can generate), or None."""
-    for key, value in limits:
-        if key == "pattern":
-            if not isinstance(value, str):
-                return "pattern must be a string"
-            try:
-                regex(value)
-            except re.error as error:
-                return f"pattern is not a Python regex: {error}"
-        elif not _number(value) or (key == "multipleOf" and Decimal(str(value)) <= 0):
-            return f"{key} must be a {'positive ' if key == 'multipleOf' else ''}number"
-    low, high = bounds(limits)
-    if low is not None and high is not None and (low[0] > high[0] or (low[0] == high[0] and (low[1] or high[1]))):
-        return "no value is in range"
-    return None
-
-
-def regex(pattern: str) -> re.Pattern[str]:
-    """A `pattern` keyword as Python regex: `$` is the end of the text, as in JSON Schema (not before a final
-    newline, as in Python and Java)."""
-    out, escaped, in_class = [], False, False
-    for c in pattern:
-        if escaped:
-            escaped = False
-        elif c == "\\":
-            escaped = True
-        elif c == "[":
-            in_class = True
-        elif c == "]":
-            in_class = False
-        elif c == "$" and not in_class:
-            c = r"\Z"
-        out.append(c)
-    return re.compile("".join(out))
-
-
-def limit(limits: Limits, key: str) -> Any:
-    """`key`'s value; the first when an intersection gives it twice (`bounds` and `violation` use them all)."""
-    return next((value for k, value in limits if k == key), None)
-
-
-LOWER = {"minimum": False, "exclusiveMinimum": True, "minLength": False, "minItems": False}  # keyword: exclusive
-UPPER = {"maximum": False, "exclusiveMaximum": True, "maxLength": False, "maxItems": False}
-
-
-def bounds(limits: Limits) -> tuple[tuple[Decimal, bool] | None, tuple[Decimal, bool] | None]:
-    """The strictest lower and upper bound of a number or size, as (value, exclusive), or None."""
-    lower = [(Decimal(str(v)), LOWER[k]) for k, v in limits if k in LOWER]
-    upper = [(Decimal(str(v)), UPPER[k]) for k, v in limits if k in UPPER]
-    return max(lower, default=None), min(upper, key=lambda b: (b[0], not b[1]), default=None)
-
-
-def violation(value: Value, limits: Limits) -> str | None:
-    """The keyword `value` breaks, or None. Lengths in UTF-16 units, as DataWeave's `sizeOf`; `pattern` is
-    unanchored, as in JSON Schema."""
-    if isinstance(value, str):
-        size: Decimal | None = Decimal(len(value.encode("utf-16-le")) // 2)
-        if broken := next((p for k, p in limits if k == "pattern" and not regex(p).search(value)), None):
-            return f"pattern {broken}"
-    elif isinstance(value, list):
-        size = Decimal(len(value))
-    else:
-        size = Decimal(str(value))
-        exact = Fraction(size)  # Decimal `%` fails on huge quotients (1E+400 % 0.25)
-        if step := next((m for k, m in limits if k == "multipleOf" and exact % Fraction(str(m)) != 0), None):
-            return f"multipleOf {step}"
-    low, high = bounds(limits)
-    if low is not None and (size < low[0] or (low[1] and size == low[0])):
-        return "lower bound"
-    if high is not None and (size > high[0] or (high[1] and size == high[0])):
-        return "upper bound"
-    return None
+    try:
+        limits = Limits.of(keywords)
+    except InvalidLimits as error:
+        return Opaque(f"{show(type_)} {Limits(keywords)} ({error})")
+    return Arr(type_.item, limits) if isinstance(type_, Arr) else Prim(type_.name, limits)
 
 
 class _Unsupported(Exception):
@@ -285,7 +172,7 @@ def _intersection(options: list[Type]) -> Type:
         combined = list(dict.fromkeys(found))
     if not combined:
         return Opaque("empty intersection")
-    return combined[0] if len(combined) == 1 else Union(tuple(combined))
+    return _either(*combined)
 
 
 def _both(a: Type, b: Type) -> Type | None:
@@ -298,18 +185,25 @@ def _both(a: Type, b: Type) -> Type | None:
         return b
     match a, b:
         case Prim(x, la), Prim(y, lb) if x == y:
-            limits = tuple(dict.fromkeys(la + lb))
-            return None if _invalid(limits) else Prim(x, limits)
+            limits = _both_limits(la, lb)
+            return None if limits is None else Prim(x, limits)
         case Obj(), Obj():
             return _merged(a, b)
         case Arr(x, la), Arr(y, lb):
             item = _intersection([x, y])
-            limits = tuple(dict.fromkeys(la + lb))
+            limits = _both_limits(la, lb)
             empty = isinstance(item, Opaque) and item.name == "empty intersection"
-            return None if empty or _invalid(limits) else Arr(item, limits)
+            return None if empty or limits is None else Arr(item, limits)
         case (Lit(value), Prim(name)) | (Prim(name), Lit(value)):
             return Lit(value) if _literal_kind(value) == name else None
     return None
+
+
+def _both_limits(a: Limits, b: Limits) -> Limits | None:
+    try:
+        return a & b
+    except InvalidLimits:
+        return None
 
 
 def _literal_kind(value: object) -> str:
@@ -323,10 +217,9 @@ def _merged(a: Obj, b: Obj) -> Obj:
         if (seen := fields.get(key)) is None:
             fields[key] = f
             continue
-        types = tuple(dict.fromkeys((*_options(seen.type), *_options(f.type))))
         fields[key] = Field(
             f.key,
-            types[0] if len(types) == 1 else Union(types),
+            _either(seen.type, f.type),
             seen.optional and f.optional,
             seen.repeated or f.repeated,
             f.namespace,
@@ -334,25 +227,26 @@ def _merged(a: Obj, b: Obj) -> Obj:
         )
     rest = a.rest or b.rest
     if a.rest is not None and b.rest is not None:
-        types = tuple(dict.fromkeys((*_options(a.rest.type), *_options(b.rest.type))))
-        rest = Field("_", types[0] if len(types) == 1 else Union(types), a.rest.optional and b.rest.optional)
+        rest = Field("_", _either(a.rest.type, b.rest.type), a.rest.optional and b.rest.optional)
     return Obj(tuple(fields.values()), rest)
 
 
-def _options(type_: Type) -> tuple[Type, ...]:
-    return type_.options if isinstance(type_, Union) else (type_,)
+def _either(*types: Type) -> Type:
+    """The union of `types`, flat and without duplicates."""
+    options = tuple(dict.fromkeys(o for t in types for o in (t.options if isinstance(t, Union) else (t,))))
+    return options[0] if len(options) == 1 else Union(options)
 
 
 def show(type_: Type) -> str:
     match type_:
         case Prim(name, limits):
-            return f"{name} {_show_limits(limits)}" if limits else name
+            return f"{name} {limits}" if limits else name
         case Opaque(name) | Ref(name):
             return name
         case Lit(value):
             return json.dumps(value)
         case Arr(item, limits):
-            return f"Array<{show(item)}>" + (f" {_show_limits(limits)}" if limits else "")
+            return f"Array<{show(item)}>" + (f" {limits}" if limits else "")
         case Obj(fields, rest):
             parts = [_show_field(f) for f in fields + ((rest,) if rest is not None else ())]
             return "{" + ", ".join(parts) + "}"
@@ -360,56 +254,35 @@ def show(type_: Type) -> str:
             return " | ".join(show(option) for option in options)
 
 
-def _show_limits(limits: Limits) -> str:
-    return "{" + ", ".join(f"{k}: {json.dumps(v) if isinstance(v, str) else v}" for k, v in limits) + "}"
-
-
 def _show_field(f: Field) -> str:
     attributes = f" @({', '.join(_show_field(a) for a in f.attributes)})" if f.attributes else ""
     return f"{f.key}{attributes}{'?' if f.optional else ''}{'*' if f.repeated else ''}: {show(f.type)}"
 
 
-def generable(type_: Type, seen: frozenset[int] = frozenset()) -> str | None:
-    """The part of `type_` weavecheck cannot generate values for, or None."""
+def walk(type_: Type, seen: set[int] | None = None) -> Iterator[Type]:
+    """`type_` and the types in it (fields, attributes, items, options), each recursive reference followed once."""
+    seen = set() if seen is None else seen
+    if isinstance(type_, Ref):
+        if id(type_) not in seen:
+            seen.add(id(type_))
+            yield from walk(type_.resolved(), seen)
+        return
+    yield type_
     match type_:
-        case Opaque(name):
-            return name
-        case Ref():
-            return None if id(type_) in seen else generable(type_.resolved(), seen | {id(type_)})
         case Arr(item):
-            return generable(item, seen)
+            yield from walk(item, seen)
         case Obj(fields, rest):
-            types = [t for f in fields for t in (f.type, *(a.type for a in f.attributes))]
-            types += [rest.type] if rest is not None else []
-            return next((found for t in types if (found := generable(t, seen))), None)
+            for f in fields + ((rest,) if rest else ()):
+                for t in (f.type, *(a.type for a in f.attributes)):
+                    yield from walk(t, seen)
         case Union(options):
-            return next((found for option in options if (found := generable(option, seen))), None)
-        case _:
-            return None
+            for option in options:
+                yield from walk(option, seen)
 
 
-sys.set_int_max_str_digits(0)  # DataWeave numbers are unbounded: read every JSON integer
-
-
-def read_json(text: str | bytes) -> Value:
-    """JSON as DataWeave writes it: exact decimals, repeated keys kept (as `Repeated`), and no NaN or Infinity
-    (DataWeave can write them, but they are not JSON)."""
-
-    def pairs(items: list[tuple[str, Value]]) -> dict[str, Value]:
-        out: dict[str, Value] = {}
-        for key, value in items:
-            if key not in out:
-                out[key] = value
-            elif isinstance(previous := out[key], Repeated):
-                previous.append(value)
-            else:
-                out[key] = Repeated([previous, value])
-        return out
-
-    def constant(name: str) -> Value:
-        raise ValueError(f"{name} is not a JSON number")
-
-    return json.loads(text, parse_float=Decimal, object_pairs_hook=pairs, parse_constant=constant)
+def generable(type_: Type) -> str | None:
+    """The part of `type_` weavecheck cannot generate values for, or None."""
+    return next((t.name for t in walk(type_) if isinstance(t, Opaque)), None)
 
 
 def mismatch(value: Value, type_: Type, path: str = "$") -> str | None:
@@ -423,7 +296,7 @@ def mismatch(value: Value, type_: Type, path: str = "$") -> str | None:
         case Prim("String"):
             ok = isinstance(value, str)
         case Prim("Number"):
-            ok = _number(value)
+            ok = is_number(value)
         case Prim("Boolean"):
             ok = isinstance(value, bool)
         case Prim("Null"):
@@ -431,14 +304,14 @@ def mismatch(value: Value, type_: Type, path: str = "$") -> str | None:
         case Prim("Object"):
             ok = isinstance(value, dict)
         case Prim("Range"):
-            ok = isinstance(value, list) and all(_number(v) for v in value)
+            ok = isinstance(value, list) and all(is_number(v) for v in value)
         case Prim(name):
             ok = isinstance(value, str) and TAGGED[name].fullmatch(value) is not None
         case Lit(literal):
-            ok = _number(value) and _number(literal) and Decimal(str(value)) == Decimal(str(literal))
+            ok = is_number(value) and is_number(literal) and Decimal(str(value)) == Decimal(str(literal))
             ok = ok or (value == literal and type(value) is type(literal))
         case Arr(item, limits):
-            if not isinstance(value, list) or isinstance(value, Repeated) or (limits and violation(value, limits)):
+            if not isinstance(value, list) or isinstance(value, Repeated) or limits.violation(value):
                 return _expected(path, type_, value)
             return next((m for i, v in enumerate(value) if (m := mismatch(v, item, f"{path}[{i}]"))), None)
         case Obj(fields, rest):
@@ -448,7 +321,7 @@ def mismatch(value: Value, type_: Type, path: str = "$") -> str | None:
         case Union(options):
             ok = any(mismatch(value, option, path) is None for option in options)
     if ok and isinstance(type_, Prim) and type_.limits:
-        ok = violation(value, type_.limits) is None
+        ok = type_.limits.violation(value) is None
     return None if ok else _expected(path, type_, value)
 
 
@@ -461,7 +334,7 @@ def _object_mismatch(value: dict[str, Value], fields: tuple[Field, ...], rest: F
         found = value[f.key]
         if isinstance(found, Repeated) and not f.repeated:
             return f"{path}: key {f.key!r} occurs {len(found)} times"
-        for i, item in enumerate(found if isinstance(found, Repeated) else [found]):
+        for i, item in enumerate(occurrences(found)):
             at = f"{path}.{f.key}" + (f"({i})" if isinstance(found, Repeated) else "")
             if reason := mismatch(item, f.type, at):
                 return reason
@@ -471,74 +344,10 @@ def _object_mismatch(value: dict[str, Value], fields: tuple[Field, ...], rest: F
         if not others and not rest.optional:
             return f"{path}: needs a key besides {sorted(declared)}" if declared else f"{path}: needs a key"
         for key in others:
-            found = value[key]
-            for item in found if isinstance(found, Repeated) else [found]:
+            for item in occurrences(value[key]):
                 if reason := mismatch(item, rest.type, f"{path}.{key}"):
                     return reason
     return None
-
-
-def _number(value: object) -> bool:
-    return isinstance(value, int | float | Decimal) and not isinstance(value, bool)
-
-
-def to_json(value: Value, *, tagged: bool = False) -> str:
-    """JSON text of `value`. Repeated keys are written repeatedly (DataWeave reads them back so). `tagged` keeps
-    what JSON cannot say, for `dwl.DECODE`: objects become `{"$wc": "Obj", pairs: [{k, a, v}]}` (so attributes fit and
-    no generated key is mistaken for a tag), and tagged values `{"$wc": kind, v}`."""
-    match value:
-        case None:
-            return "null"
-        case bool():
-            return "true" if value else "false"
-        case int() | Decimal():
-            return str(value)
-        case float():
-            return repr(value)
-        case str():
-            return json.dumps(value, ensure_ascii=False)
-        case Tagged(kind, inner):
-            if not tagged:
-                return json.dumps(value.text)
-            body = f'"from": {inner[0]}, "to": {inner[1]}' if isinstance(inner, tuple) else f'"v": {json.dumps(inner)}'
-            return f'{{"$wc": "{kind}", {body}}}'
-        case Element():
-            return to_json(value["value"], tagged=tagged)
-        case list():
-            return "[" + ", ".join(to_json(item, tagged=tagged) for item in value) + "]"
-        case dict():
-            entries = [(key, item) for key, found in value.items() for item in _occurrences(found)]
-            if not tagged:
-                return "{" + ", ".join(f"{json.dumps(k, ensure_ascii=False)}: {to_json(v)}" for k, v in entries) + "}"
-            pairs = []
-            for key, item in entries:
-                attributes = item["attributes"] if isinstance(item, Element) else {}
-                pairs.append(
-                    f'{{"k": {json.dumps(key, ensure_ascii=False)}, "a": {to_json(dict(attributes), tagged=True)}, '
-                    f'"v": {to_json(item, tagged=True)}}}'
-                )
-            return '{"$wc": "Obj", "pairs": [' + ", ".join(pairs) + "]}"
-
-
-def _occurrences(found: Value) -> list[Value]:
-    return list(found) if isinstance(found, Repeated) else [found]
-
-
-def plain(value: Value) -> Any:
-    """`value` as plain JSON data, for saving counterexamples: tagged values as text, attributes kept."""
-    match value:
-        case Tagged():
-            return value.text
-        case Decimal():
-            return json.loads(str(value)) if value.is_finite() and abs(value) < Decimal("1e300") else str(value)
-        case Element():
-            return {"attributes": plain(dict(value["attributes"])), "value": plain(value["value"])}
-        case list():
-            return [plain(item) for item in value]
-        case dict():
-            return {key: plain(item) for key, item in value.items()}
-        case _:
-            return value
 
 
 def _expected(path: str, type_: Type, value: Value) -> str:

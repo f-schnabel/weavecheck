@@ -6,28 +6,11 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from weavecheck import dwl
-from weavecheck.formats import Format, UnsupportedType, dw_literal, encode, strategy, validate
-from weavecheck.types import (
-    Arr,
-    Element,
-    Field,
-    Lit,
-    Obj,
-    Opaque,
-    Prim,
-    QName,
-    Ref,
-    Repeated,
-    Tagged,
-    Type,
-    Union,
-    from_description,
-    mismatch,
-    read_json,
-    show,
-    to_json,
-    violation,
-)
+from weavecheck.encode import dw_literal, encode
+from weavecheck.formats import Format, UnsupportedType, strategy, validate
+from weavecheck.limits import Limits
+from weavecheck.types import Arr, Field, Lit, Obj, Opaque, Prim, Ref, Type, Union, from_description, mismatch, show
+from weavecheck.values import Element, QName, Repeated, Tagged, Value, read_json, to_json
 
 N, S = Prim("Number"), Prim("String")
 
@@ -75,11 +58,11 @@ TYPES = [
     Prim("Any"),
     Prim("Object"),
     Union((Lit("a"), Lit(1))),
-    Prim("Number", (("exclusiveMinimum", 0), ("maximum", 1))),
-    Prim("Number", (("multipleOf", 0.25), ("minimum", -2))),
-    Prim("String", (("pattern", r"^[A-Z]{3}$"),)),
-    Prim("String", (("minLength", 2), ("maxLength", 3), ("pattern", "[0-9]"))),
-    Arr(N, (("minItems", 2), ("maxItems", 2))),
+    Prim("Number", Limits.of((("exclusiveMinimum", 0), ("maximum", 1)))),
+    Prim("Number", Limits.of((("multipleOf", 0.25), ("minimum", -2)))),
+    Prim("String", Limits.of((("pattern", r"^[A-Z]{3}$"),))),
+    Prim("String", Limits.of((("minLength", 2), ("maxLength", 3), ("pattern", "[0-9]")))),
+    Arr(N, Limits.of((("minItems", 2), ("maxItems", 2)))),
 ]
 
 
@@ -307,13 +290,13 @@ def test_intersections(options: list[dict], expected: str) -> None:
         (5, (("maximum", 9), ("maximum", 4)), "upper bound"),  # the strictest of an intersection's
     ],
 )
-def test_limits(value: object, limits: tuple, broken: str | None) -> None:
-    assert violation(value, limits) == broken  # type: ignore[arg-type]
+def test_limits(value: Value, limits: tuple, broken: str | None) -> None:
+    assert Limits.of(limits).violation(value) == broken
 
 
 def test_reads_limits_from_metadata() -> None:
     number = from_description({"kind": "Number", "metadata": {"minimum": 0, "format": "#", "maxLength": 3}})
-    assert number == Prim("Number", (("minimum", 0),))  # other metadata and other kinds' keywords: ignored
+    assert number == Prim("Number", Limits.of((("minimum", 0),)))  # other metadata and other kinds' keywords: ignored
     assert show(number) == "Number {minimum: 0}"
     empty = from_description({"kind": "Number", "metadata": {"minimum": 2, "exclusiveMaximum": 2}})
     java = from_description({"kind": "String", "metadata": {"pattern": r"\p{Alpha}"}})
