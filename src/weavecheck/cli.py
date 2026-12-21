@@ -5,21 +5,18 @@ generated arguments and must return its declared type), or a folder (all specs i
 """
 
 import argparse
-import json
 import random
 import sys
 import time
 from importlib.metadata import version
 from pathlib import Path
 
-from weavecheck import dwl, junit
-from weavecheck.check import Outcome, check
+from weavecheck import dwl, report
+from weavecheck.check import check
 from weavecheck.download import DW_VERSION
 from weavecheck.engine import Engine, EngineError, find_lib
-from weavecheck.formats import EXTENSIONS, Format
-from weavecheck.junit import Suite
+from weavecheck.report import Suite
 from weavecheck.targets import Runner, SpecError, Target, function_targets, spec_target
-from weavecheck.values import plain
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -67,7 +64,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     finally:
         if args.junit:
-            junit.write(suites, args.junit)
+            report.write_junit(suites, args.junit)
     print(f"\n{failed} check{'' if failed == 1 else 's'} failed" if failed else "\nall checks hold")
     return 1 if failed else 0
 
@@ -115,38 +112,10 @@ def _run(path: Path, runner: Runner, args: argparse.Namespace, suites: list[Suit
         suites.append(Suite(target.name, outcomes, time.monotonic() - start))
         for outcome in outcomes:
             failed += not outcome.passed
-            report(outcome)
+            report.show(outcome)
             if args.save and not outcome.passed:
-                save(outcome, args.save / Path(target.name).name.removesuffix(".spec.dwl").replace("::", "."))
+                report.save(outcome, args.save / Path(target.name).name.removesuffix(".spec.dwl").replace("::", "."))
     return failed
-
-
-def report(outcome: Outcome) -> None:
-    if outcome.passed:
-        print(f"  ok    {outcome.name}")
-        return
-    print(f"  FAIL  {outcome.name}")
-    for line in (outcome.reason or "").splitlines():
-        print(f"        {line}")
-    if outcome.inputs:
-        print("        minimal input:")
-    for item in outcome.inputs:
-        print(f"          {item.name} ({item.mime}):")
-        for line in item.data.decode().splitlines() or [""]:
-            print(f"            {line}")
-    if outcome.output is not None and outcome.output.ok:
-        print(f"        output: {outcome.output.describe()}")
-
-
-def save(outcome: Outcome, folder: Path) -> None:
-    target = folder / ("".join(c if c.isalnum() else "-" for c in outcome.name).strip("-") or "check")
-    target.mkdir(parents=True, exist_ok=True)
-    for item in outcome.inputs:
-        (target / f"{item.name}.{EXTENSIONS.get(Format(item.mime), 'txt')}").write_bytes(item.data)
-    (target / "reason.txt").write_text(f"{outcome.reason}\n", encoding="utf-8", newline="\n")
-    (target / "values.json").write_text(
-        json.dumps(plain(outcome.counterexample), indent=2, ensure_ascii=False), encoding="utf-8", newline="\n"
-    )
 
 
 if __name__ == "__main__":

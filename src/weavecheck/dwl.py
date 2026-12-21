@@ -259,7 +259,6 @@ def module_introspection(module: str, functions: list[str]) -> str:
     )
 
 
-
 def function_call(module: str, function: str, arguments: list[str]) -> str:
     """A script calling `function` on `arguments`, bound as `types.to_json(..., tagged=True)` JSON: far faster than
     `application/dw` inputs, which the engine compiles one by one."""

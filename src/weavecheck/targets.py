@@ -120,43 +120,56 @@ class SpecTarget(Target):
         inputs = self.inputs(values)
         checks: Checks = {}
         if self.assumes:
-            assumed = runner.run(dwl.assume_call(self.spec), inputs, what="the spec's assume")
-            value, unreadable = runner.json(assumed) if assumed.ok else (None, assumed.describe())
-            if unreadable or not isinstance(value, bool):
-                return {ASSUME_RUNS: unreadable or f"assume must be a Boolean, got {to_json(value)}"}
-            if not value:
+            holds = self._assume(runner, inputs)
+            if isinstance(holds, str):
+                return {ASSUME_RUNS: holds}
+            if not holds:
                 return None
             checks[ASSUME_RUNS] = None
-        arguments: list[Input] = []
-        if self.script is not None:
-            actual = runner.run(self.script, inputs, what="the script")
-            checks[RUNS] = None if actual.ok else actual.describe()
-            if not actual.ok:
-                return checks
-            if self.output_type is not None and _checkable(self.output_type):
-                value, unreadable = runner.json(actual)
-                reason = unreadable or mismatch(value, self.output_type)
-                checks[f"output is {show(self.output_type)}"] = reason
-                if reason is not None:
-                    return checks  # the body's parameter type rejects this output too
-            arguments.append(Input(ACTUAL, actual.mime, actual.data))
-            if self.against is not None:
-                expected = runner.run(self.against, inputs, what="the --against script")
-                if not expected.ok:
-                    return checks  # nothing to compare with
-                arguments.append(Input(EXPECTED, expected.mime, expected.data))
-        names = [ACTUAL, EXPECTED][: self.arity]
-        result = runner.run(dwl.spec_call(self.spec, names), inputs + arguments[: self.arity], what="the spec")
-        if not result.ok:
-            checks["checks evaluate"] = result.describe()
-            return checks
-        value, unreadable = runner.json(result)
+        arguments = self._script(runner, inputs, checks)
+        if arguments is not None:
+            self._body(runner, inputs + arguments, checks)
+        return checks
+
+    def _assume(self, runner: Runner, inputs: list[Input]) -> bool | str:
+        """Whether `assume` holds, or why it cannot tell."""
+        assumed = runner.run(dwl.assume_call(self.spec), inputs, what="the spec's assume")
+        value, unreadable = runner.json(assumed) if assumed.ok else (None, assumed.describe())
+        if unreadable or not isinstance(value, bool):
+            return unreadable or f"assume must be a Boolean, got {to_json(value)}"
+        return value
+
+    def _script(self, runner: Runner, inputs: list[Input], checks: Checks) -> list[Input] | None:
+        """Runs and checks the script (and the --against script): the body's arguments, None if it cannot run."""
+        if self.script is None:
+            return []
+        actual = runner.run(self.script, inputs, what="the script")
+        checks[RUNS] = None if actual.ok else actual.describe()
+        if not actual.ok:
+            return None
+        if self.output_type is not None and _checkable(self.output_type):
+            value, unreadable = runner.json(actual)
+            checks[f"output is {show(self.output_type)}"] = reason = unreadable or mismatch(value, self.output_type)
+            if reason is not None:
+                return None  # the body's parameter type rejects this output too
+        arguments = [Input(ACTUAL, actual.mime, actual.data)]
+        if self.arity == 2:
+            assert self.against is not None
+            expected = runner.run(self.against, inputs, what="the --against script")
+            if not expected.ok:
+                return None  # nothing to compare with
+            arguments.append(Input(EXPECTED, expected.mime, expected.data))
+        return arguments[: self.arity]
+
+    def _body(self, runner: Runner, inputs: list[Input], checks: Checks) -> None:
+        """Calls the spec body on the inputs and arguments: its named checks."""
+        result = runner.run(dwl.spec_call(self.spec, [ACTUAL, EXPECTED][: self.arity]), inputs, what="the spec")
+        value, unreadable = runner.json(result) if result.ok else (None, result.describe())
         if unreadable or not isinstance(value, dict):
             checks["checks evaluate"] = unreadable or f"spec body must return an object of checks, got {value!r}"
-            return checks
+            return
         for name, outcome in value.items():
             checks[name] = None if outcome is True else f"is {to_json(outcome)}"
-        return checks
 
 
 @dataclass(frozen=True)
