@@ -10,9 +10,9 @@ This [DataWeave spec](examples/orders-xml/transform.spec.dwl) checks that
 ```dataweave
 %dw 2.0
 import * from types::Orders
-input payload: OrdersXml application/xml
+input payload: OrdersXml application/xml  // weavecheck generates this XML input
 ---
-(rows: OrderRows) -> {
+(rows: OrderRows) -> {                    // rows is the output of transform.dwl
     "one row per order": sizeOf(rows) == sizeOf(payload.orders.*order default []),
     "ids kept": (rows map $.id) == ((payload.orders.*order default []) map ($.id as Number))
 }
@@ -21,7 +21,7 @@ input payload: OrdersXml application/xml
 weavecheck generates XML from [`OrdersXml`](examples/orders-xml/types/Orders.dwl) and finds a crash with just one order.
 
 ```console
-$ uv run weavecheck examples/orders-xml/transform.spec.dwl
+$ uvx weavecheck examples/orders-xml/transform.spec.dwl
 examples/orders-xml/transform.spec.dwl
   FAIL  runs without errors
         RUNTIME: You called the function 'map' with these arguments:
@@ -48,12 +48,16 @@ Status: alpha. Not affiliated with or endorsed by MuleSoft or Salesforce.
 
 ## Run
 
+Run `uvx weavecheck MyModule.dwl` in your project to use the [PyPI release](https://pypi.org/project/weavecheck/).
+To try the bundled examples, run these commands from the repository root.
+
 ```sh
-uv sync
-uv run weavecheck examples/orders-xml               # all specs in a folder
-uv run weavecheck examples/modules/Strings.dwl      # every typed function of a module
-uv run weavecheck examples/refactor/new.spec.dwl --against examples/refactor/old.dwl
+uvx weavecheck examples/orders-xml               # all specs in a folder
+uvx weavecheck examples/modules/Strings.dwl      # every typed function of a module
+uvx weavecheck examples/refactor/new.spec.dwl --against examples/refactor/old.dwl
 ```
+
+For unreleased features, use `uv run weavecheck` from the repository root.
 
 | Option | Meaning |
 |---|---|
@@ -92,7 +96,7 @@ modules. A script cannot export its types; put shared ones in a module that both
 
 ## Modules without specs
 
-`weavecheck Module.dwl` calls each public function with arguments generated from its parameter types and checks that
+`uvx weavecheck Module.dwl` calls each public function with arguments generated from its parameter types and checks that
 it runs and returns its declared type. Type parameters get their upper bound (`T <: Number`: numbers), else any
 value; so do untyped parameters. Each overload is a target of its own (dispatch picks it by the arguments' types).
 Functions with function-typed parameters are skipped with a note.
