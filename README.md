@@ -80,7 +80,8 @@ modules. A script cannot export its types; put shared ones in a module that both
 
 `weavecheck Module.dwl` calls each public function with arguments generated from its parameter types and checks that
 it runs and returns its declared type. Type parameters get their upper bound (`T <: Number`: numbers), else any
-value; so do untyped parameters. Functions with function-typed parameters and overloads are skipped with a note.
+value; so do untyped parameters. Each overload is a target of its own (dispatch picks it by the arguments' types).
+Functions with function-typed parameters are skipped with a note.
 
 ## What gets generated
 
@@ -120,7 +121,7 @@ only on code you trust.
 ## Next
 
 - Inputs typed from RAML/OAS/JSON Schema/XSD; more formats (YAML, flat files, Excel).
-- Arguments for function-typed parameters; overloads.
+- Arguments for function-typed parameters.
 - Compare outputs across DataWeave versions; Mule flows via MUnit.
 
 ## License

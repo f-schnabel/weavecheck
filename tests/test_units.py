@@ -132,6 +132,8 @@ def test_lists_public_functions(tmp_path: Path) -> None:
     path = tmp_path / "M.dwl"
     path.write_text("%dw 2.0\nfun a(x: Number) = x\nprivate fun b() = 1\nfun c() = 1\nfun c(x: String) = x\n")
     assert dwl.Source.read(path).functions() == (["a"], ["c"])
+    path.write_text('%dw 2.0\nfun a() = do {\n  fun local() = 1\n  ---\n  "fun s()"\n}\n// fun d()\nfun e() = 1\n')
+    assert dwl.Source.read(path).functions() == (["a", "e"], [])
 
 
 def test_reads_declared_signatures(tmp_path: Path) -> None:
@@ -141,13 +143,19 @@ def test_reads_declared_signatures(tmp_path: Path) -> None:
         "fun f(g: (Number) -> String, y, z: {a: Number} = {a: 1}) = y\n"
     )
     source = dwl.Source.read(path)
-    assert source.signature("id") == dwl.Signature(
-        [dwl.Param("x", "Array<(Any)>", False), dwl.Param("n", "(Number)", True)], "{a: (Number)}"
-    )
-    assert source.signature("f") == dwl.Signature(
-        [dwl.Param("g", "(Number) -> String", False), dwl.Param("y", None, False), dwl.Param("z", "{a: Number}", True)],
-        None,
-    )
+    assert source.signatures("id") == [
+        dwl.Signature([dwl.Param("x", "Array<(Any)>", False), dwl.Param("n", "(Number)", True)], "{a: (Number)}")
+    ]
+    assert source.signatures("f") == [
+        dwl.Signature(
+            [
+                dwl.Param("g", "(Number) -> String", False),
+                dwl.Param("y", None, False),
+                dwl.Param("z", "{a: Number}", True),
+            ],
+            None,
+        )
+    ]
 
 
 def test_module_root_is_mule_resources(tmp_path: Path) -> None:

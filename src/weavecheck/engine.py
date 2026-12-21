@@ -7,6 +7,7 @@ import os
 import queue
 import shutil
 import subprocess
+import tempfile
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -79,6 +80,7 @@ class Engine:
         self.modules = modules or []
         self.timeout = timeout
         self.process: subprocess.Popen[str] | None = None
+        self.tmp: Path | None = None  # the worker's java.io.tmpdir: DataWeave spills large outputs there
         self.lines: queue.Queue[str | None] = queue.Queue()
 
     def __enter__(self) -> Self:
@@ -91,12 +93,14 @@ class Engine:
     def _start(self) -> None:
         java_home = os.environ.get("JAVA_HOME")
         java = str(Path(java_home, "bin", "java")) if java_home else shutil.which("java") or "java"
+        self.tmp = Path(tempfile.mkdtemp(prefix="weavecheck-"))
         self.process = subprocess.Popen(
             [
                 java,
                 "-Duser.language=en",
                 "-Duser.country=US",
                 "-Dfile.encoding=UTF-8",
+                f"-Djava.io.tmpdir={self.tmp}",
                 "-cp",
                 os.pathsep.join([str(self.lib / "*"), *map(str, self.modules)]),
                 str(WORKER),
@@ -131,6 +135,9 @@ class Engine:
             self.process.kill()
             self.process.wait()
             self.process = None
+        if self.tmp is not None:  # spill files of killed (timed out) evaluations stay otherwise: GBs for huge outputs
+            shutil.rmtree(self.tmp, ignore_errors=True)
+            self.tmp = None
 
     def run(self, script: str, inputs: list[Input]) -> Result:
         if self.process is None:

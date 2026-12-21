@@ -111,9 +111,9 @@ TEMPORAL = {
 }
 TAGGED = {
     **{name: re.compile(pattern) for name, pattern in TEMPORAL.items()},
-    "Period": re.compile(r"-?P(?=.)(\d+Y)?(\d+M)?(\d+W)?(\d+D)?(T(?=.)(\d+H)?(\d+M)?(\d+(\.\d+)?S)?)?"),
+    "Period": re.compile(r"-?P(?=.)(-?\d+Y)?(-?\d+M)?(-?\d+W)?(-?\d+D)?(T(?=.)(-?\d+H)?(-?\d+M)?(-?\d+(\.\d+)?S)?)?"),
     "TimeZone": re.compile(r"Z|[+-]\d{2}:\d{2}|[A-Za-z_]+(/[A-Za-z0-9_+-]+)*"),
-    "Binary": re.compile(r"[A-Za-z0-9+/]*={0,2}"),
+    "Binary": re.compile(r".*", re.S),  # JSON output: raw bytes as text (invalid UTF-8 replaced), not base64
 }
 SIMPLE = {"String", "Number", "Boolean", "Null", "Any", "Range", *TAGGED}
 ALIASES = {"Uri": "String", "Key": "String"}  # read and written as strings

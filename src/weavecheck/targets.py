@@ -215,34 +215,57 @@ def spec_target(runner: Runner, path: Path, against: Path | None) -> SpecTarget:
 
 
 def function_targets(runner: Runner, path: Path, root: Path) -> Iterator[FunctionTarget | str]:
-    """A target per testable public function of a module, or a note on why a function is skipped."""
+    """A target per testable public function (per overload) of a module, or a note on why one is skipped."""
     source = dwl.Source.read(path)
     module = dwl.module_name(path, root)
     functions, overloaded = source.functions()
-    for name in overloaded:
-        yield f"{module}::{name}: skipped, overloaded"
-    if not functions:
-        return
-    described = runner.run(dwl.module_introspection(module, functions), [], what=f"module {module}")
-    if not described.ok:
-        raise SpecError(f"{path}: {described.describe()}")
-    for name, signature in json.loads(described.data).items():
+    for name, signature in _reflected(runner, module, functions).items():
         if "error" in signature:  # `dw::core::Types` fails on 4-parameter functions: read the declared types
-            declared = source.signature(name)
-            fallback = runner.run(dwl.declared_introspection(module, declared), [], what=name) if declared else None
-            if fallback is None or not fallback.ok:
-                reason = signature["error"].splitlines()[0]
-                yield f"{module}::{name}: skipped, DataWeave cannot reflect its type: {reason}"
+            declared = source.signatures(name)
+            signature = _declared(runner, module, declared[0]) if declared else None
+            if signature is None:
+                yield f"{module}::{name}: skipped, DataWeave cannot reflect its type"
                 continue
-            signature = json.loads(fallback.data)
-        params = [p for p in signature["params"] if not p["optional"]]
-        types = [from_description(p["type"]) for p in params]  # untyped: Any
-        try:
-            for type_ in types:
-                validate(type_, Format.DW)
-        except UnsupportedType as error:
-            yield f"{module}::{name}: skipped, {error}"
-            continue
-        names = [p["name"] if p["name"] != name else f"arg{i}" for i, p in enumerate(params)]
-        generated = tuple(Generated(n, Format.DW, t) for n, t in zip(names, types, strict=True))
-        yield FunctionTarget(f"{module}::{name}", generated, module, name, from_description(signature["returns"]))
+        yield _function_target(module, name, name, signature)
+    for name in overloaded:  # dispatch picks the overload matching the generated arguments' types
+        for signature in source.signatures(name):
+            label = f"{name}({', '.join(p.type or 'Any' for p in signature.params if not p.optional)})"
+            described = _declared(runner, module, signature)
+            yield _function_target(module, name, label, described) if described else f"{module}::{label}: skipped"
+
+
+def _reflected(runner: Runner, module: str, functions: list[str]) -> dict[str, dict]:
+    """Signatures via `dw::core::Types`; per function when the module-wide script fails (e.g. restricted functions)."""
+    if not functions:
+        return {}
+    try:
+        described = runner.run(dwl.module_introspection(module, functions), [], what=f"module {module}")
+    except SpecError as error:
+        if len(functions) == 1:
+            return {functions[0]: {"error": str(error)}}
+        each = {name: sig for f in functions for name, sig in _reflected(runner, module, [f]).items()}
+        if all("error" in sig for sig in each.values()):
+            raise  # the module itself does not compile
+        return each
+    return json.loads(described.data)
+
+
+def _declared(runner: Runner, module: str, signature: dwl.Signature) -> dict | None:
+    try:
+        described = runner.run(dwl.declared_introspection(module, signature), [], what=f"module {module}")
+    except SpecError:
+        return None
+    return json.loads(described.data) if described.ok else None
+
+
+def _function_target(module: str, function: str, label: str, signature: dict) -> FunctionTarget | str:
+    params = [p for p in signature["params"] if not p["optional"]]
+    types = [from_description(p["type"]) for p in params]  # untyped: Any
+    try:
+        for type_ in types:
+            validate(type_, Format.DW)
+    except UnsupportedType as error:
+        return f"{module}::{label}: skipped, {error}"
+    names = [p["name"] if p["name"] != function else f"arg{i}" for i, p in enumerate(params)]
+    generated = tuple(Generated(n, Format.DW, t) for n, t in zip(names, types, strict=True))
+    return FunctionTarget(f"{module}::{label}", generated, module, function, from_description(signature["returns"]))

@@ -13,6 +13,7 @@ INPUT = re.compile(
     re.M | re.S,
 )
 PROPERTY = re.compile(r"""(\w+)\s*=\s*("[^"]*"|'[^']*'|\S+)""")
+ANNOTATIONS = re.compile(r"^(@\w+(\([^)]*\))?\s*)+")
 FUNCTION = re.compile(r"^[ \t]*(?P<private>private[ \t]+)?fun[ \t]+(?P<name>\w+)", re.M)
 
 
@@ -57,35 +58,42 @@ class Source:
 
     def functions(self) -> tuple[list[str], list[str]]:
         """Public function names declared once, and those declared more than once (overloads)."""
-        names = [m["name"] for m in FUNCTION.finditer(self.header) if not m["private"]]
+        top = _top_level(self.header)
+        names = [m["name"] for m in FUNCTION.finditer(top) if not m["private"]]
         single = [name for name in dict.fromkeys(names) if names.count(name) == 1]
         return single, sorted({name for name in names if names.count(name) > 1})
 
-    def signature(self, function: str) -> Signature | None:
-        """`function`'s declared signature, read from the text, type parameters replaced by their bounds (or `Any`)."""
-        match = re.search(rf"^[ \t]*fun[ \t]+{function}\b", self.header, re.M)
-        if match is None:
-            return None
-        rest = self.header[match.end() :].lstrip()
-        bounds: dict[str, str] = {}
-        if rest.startswith("<"):
-            inner, rest = _balanced(rest)
-            for param in _split(inner):
-                name, _, bound = param.partition("<:")
-                bounds[name.strip()] = bound.strip() or "Any"
-        rest = rest.lstrip()
-        if not rest.startswith("("):
-            return None
+    def signatures(self, function: str) -> list[Signature]:
+        """`function`'s declared signatures (several when overloaded), read from the text, type parameters replaced by
+        their bounds (or `Any`)."""
+        top = _top_level(self.header)
+        found = (_signature(self.header[m.end() :]) for m in re.finditer(rf"^[ \t]*fun[ \t]+{function}\b", top, re.M))
+        return [signature for signature in found if signature]
+
+
+def _signature(rest: str) -> Signature | None:
+    """The signature at the start of `rest`, the text after `fun name`."""
+    rest = rest.lstrip()
+    bounds: dict[str, str] = {}
+    if rest.startswith("<"):
         inner, rest = _balanced(rest)
-        params = []
-        for text in _split(inner):
-            declared, default, _ = text.partition("=")
-            name, colon, type_ = declared.partition(":")
-            params.append(Param(name.strip(), _bind(type_.strip(), bounds) if colon else None, bool(default)))
-        returns = None
-        if (rest := rest.lstrip()).startswith(":"):
-            returns = _bind(_split(rest[1:], until="=")[0].strip(), bounds)
-        return Signature(params, returns)
+        for param in _split(inner):
+            name, _, bound = param.partition("<:")
+            bounds[name.strip()] = bound.strip() or "Any"
+    rest = rest.lstrip()
+    if not rest.startswith("("):
+        return None
+    inner, rest = _balanced(rest)
+    params = []
+    for text in _split(inner):
+        declared, default, _ = text.partition("=")
+        name, colon, type_ = declared.partition(":")
+        name = ANNOTATIONS.sub("", name.strip())  # e.g. `@StreamCapable() items`
+        params.append(Param(name, _bind(type_.strip(), bounds) if colon else None, bool(default)))
+    returns = None
+    if (rest := rest.lstrip()).startswith(":"):
+        returns = _bind(_split(rest[1:], until="=")[0].strip(), bounds)
+    return Signature(params, returns)
 
 
 @dataclass(frozen=True)
@@ -99,6 +107,34 @@ class Param:
 class Signature:
     params: list[Param]
     returns: str | None
+
+
+def _top_level(text: str) -> str:
+    """`text` with comments, strings and everything nested in brackets blanked (same length): top-level declarations
+    stay, local functions in `do` blocks go."""
+    out, depth, i = list(text), 0, 0
+    while i < len(text):
+        two = text[i : i + 2]
+        end = i + 1
+        if two == "//":
+            end = len(text) if (found := text.find("\n", i)) < 0 else found
+        elif two == "/*":
+            end = len(text) if (found := text.find("*/", i + 2)) < 0 else found + 2
+        elif text[i] in "\"'`":
+            end = i + 1
+            while end < len(text) and text[end] != text[i]:
+                end += 2 if text[end] == "\\" else 1
+            end += 1
+        else:
+            depth += (text[i] in "([{") - (text[i] in ")]}")
+            if depth == 0 and text[i] not in ")]}":
+                i += 1
+                continue
+        for j in range(i, min(end, len(text))):
+            if out[j] != "\n":
+                out[j] = " "
+        i = end
+    return "".join(out)
 
 
 def _balanced(text: str) -> tuple[str, str]:
