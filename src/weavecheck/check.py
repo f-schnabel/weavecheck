@@ -50,7 +50,7 @@ def check(target: Target, runner: Runner, *, examples: int, seed: int) -> list[O
             values = find(target.strategy(), new_failure, settings=config, random=random.Random(seed + search))
         except NoSuchExample:
             break
-        inputs, output = tuple(target.inputs(values)), target.output(runner, values)
+        inputs, output = tuple(target.shown(values)), target.output(runner, values)
         for name, reason in target.checks(runner, values).items():
             if reason is not None and name not in reported:
                 reported[name] = Outcome(name, reason, values, inputs, output)

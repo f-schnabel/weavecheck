@@ -17,7 +17,7 @@ from hypothesis import strategies as st
 from weavecheck import dwl
 from weavecheck.engine import Engine, Input, Result
 from weavecheck.formats import Format, UnsupportedType, encode, strategy, validate
-from weavecheck.types import Opaque, Prim, Type, Value, from_description, mismatch, show
+from weavecheck.types import Opaque, Prim, Type, Value, from_description, mismatch, read_json, show, to_json
 
 type Values = dict[str, Value]
 type Checks = dict[str, str | None]  # check name: why it failed, or None
@@ -60,7 +60,10 @@ class Runner:
         converted = self.engine.as_json(result)
         if not converted.ok:
             return None, f"output cannot be read as JSON: {converted.describe()}"
-        return json.loads(converted.data), None
+        try:
+            return read_json(converted.data), None
+        except ValueError as error:
+            return None, f"output is not valid JSON ({error}): {converted.describe()}"
 
 
 @dataclass(frozen=True)
@@ -74,6 +77,11 @@ class Target:
         return st.fixed_dictionaries({g.name: strategy(g.type, g.format) for g in self.generated})
 
     def inputs(self, values: Values) -> list[Input]:
+        """The inputs as the engine reads them."""
+        return self.shown(values)
+
+    def shown(self, values: Values) -> list[Input]:
+        """The inputs as people read them."""
         return [Input(g.name, g.format, encode(values[g.name], g.type, g.format), g.properties) for g in self.generated]
 
     def output(self, runner: Runner, values: Values) -> Result | None:
@@ -127,7 +135,7 @@ class SpecTarget(Target):
             checks["checks evaluate"] = unreadable or f"spec body must return an object of checks, got {value!r}"
             return checks
         for name, outcome in value.items():
-            checks[name] = None if outcome is True else f"is {json.dumps(outcome, ensure_ascii=False)}"
+            checks[name] = None if outcome is True else f"is {to_json(outcome)}"
         return checks
 
 
@@ -136,6 +144,11 @@ class FunctionTarget(Target):
     module: str
     function: str
     returns: Type
+
+    def inputs(self, values: Values) -> list[Input]:
+        return [
+            Input(g.name, "application/json", to_json(values[g.name], tagged=True).encode()) for g in self.generated
+        ]
 
     def output(self, runner: Runner, values: Values) -> Result | None:
         return runner.run(self._call(), self.inputs(values), what=f"calling {self.function}")

@@ -17,7 +17,7 @@ pytestmark = pytest.mark.skipif(not os.environ.get("WEAVECHECK_DW_LIB"), reason=
 
 @pytest.fixture(scope="module")
 def runner() -> Iterator[Runner]:
-    roots = [EXAMPLES / "orders-xml", EXAMPLES / "modules"]
+    roots = [EXAMPLES / "orders-xml", EXAMPLES / "modules", EXAMPLES / "feed-xml"]
     with Engine(find_lib(None), roots) as engine:
         yield Runner(engine)
 
@@ -54,3 +54,17 @@ def test_module_functions_from_signatures(runner: Runner) -> None:
     [failed] = [o for o in check(percent, runner, examples=100, seed=0) if not o.passed]
     assert "Division by zero" in (failed.reason or "")
     assert [i.name for i in failed.inputs] == ["part", "total"]
+
+
+def test_new_types_from_signatures(runner: Runner) -> None:
+    found_targets = function_targets(runner, EXAMPLES / "modules/Calendar.dwl", EXAMPLES / "modules")
+    targets = {t.function: t for t in found_targets if isinstance(t, FunctionTarget)}
+    found = {o.name: o for o in check(targets["due"], runner, examples=100, seed=0) if not o.passed}
+    assert "Unsupported unit" in found["runs without errors"].reason  # type: ignore[operator]
+    for name in ("totalSize", "inZone"):  # recursive type; time zones with second offsets (LMT)
+        assert all(o.passed for o in check(targets[name], runner, examples=100, seed=0)), name
+
+
+def test_xml_attributes_and_repeated_keys(runner: Runner) -> None:
+    found = failures(runner, "feed-xml/titles.spec.dwl")
+    assert found == {"output is Array<{id: Number, title: String}>": "$[0].title: expected String, got null"}

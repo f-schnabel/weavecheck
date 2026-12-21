@@ -6,14 +6,19 @@ generated arguments and must return its declared type), or a folder (all specs i
 
 import argparse
 import json
+import random
 import sys
+import time
+from importlib.metadata import version
 from pathlib import Path
 
-from weavecheck import dwl
+from weavecheck import dwl, junit
 from weavecheck.check import Outcome, check
 from weavecheck.engine import Engine, EngineError, find_lib
 from weavecheck.formats import EXTENSIONS, Format
+from weavecheck.junit import Suite
 from weavecheck.targets import Runner, SpecError, Target, function_targets, spec_target
+from weavecheck.types import plain
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -22,13 +27,27 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("paths", nargs="+", type=Path, help="specs, scripts, modules or folders")
     parser.add_argument("--against", type=Path, help="old script: its output is the spec body's second argument")
-    parser.add_argument("--examples", type=int, default=200, help="examples per search (default 200)")
-    parser.add_argument("--seed", type=int, default=0, help="random seed (default 0)")
+    parser.add_argument(
+        "-n",
+        "--examples",
+        type=_positive,
+        default=200,
+        help="generated inputs per search (default 200); a target with k failing checks runs up to k+1 searches",
+    )
+    parser.add_argument(
+        "--seed", type=_seed, default=0, help="random seed, or `random` (default 0: the same inputs every run)"
+    )
     parser.add_argument("--dw-lib", help="DataWeave jars: a Mule runtime folder or its weave service lib")
     parser.add_argument("--modules", type=Path, action="append", default=[], help="extra module root (repeatable)")
     parser.add_argument("--timeout", type=float, default=10.0, help="seconds per evaluation (default 10)")
     parser.add_argument("--save", type=Path, help="write each counterexample's inputs into this folder")
+    parser.add_argument("--junit", type=Path, help="write a JUnit XML report here (one test case per check)")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {version('weavecheck')}")
     args = parser.parse_args(argv)
+    if args.seed is None:
+        args.seed = random.randrange(2**32)
+        print(f"seed {args.seed}")
+    suites: list[Suite] = []
     try:
         paths = [found for path in args.paths for found in _expand(path)]
         if args.against and sum(_is_spec(p) for p in paths) != 1:
@@ -36,10 +55,13 @@ def main(argv: list[str] | None = None) -> int:
         roots = list(dict.fromkeys([*(p.resolve() for p in args.modules), *(dwl.module_root(p) for p in paths)]))
         with Engine(find_lib(args.dw_lib), roots, args.timeout) as engine:
             runner = Runner(engine)
-            failed = sum(_run(path, runner, args) for path in paths)
+            failed = sum(_run(path, runner, args, suites) for path in paths)
     except (SpecError, EngineError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
+    finally:
+        if args.junit:
+            junit.write(suites, args.junit)
     print(f"\n{failed} check{'' if failed == 1 else 's'} failed" if failed else "\nall checks hold")
     return 1 if failed else 0
 
@@ -59,7 +81,18 @@ def _expand(path: Path) -> list[Path]:
     return [spec]
 
 
-def _run(path: Path, runner: Runner, args: argparse.Namespace) -> int:
+def _positive(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return value
+
+
+def _seed(text: str) -> int | None:
+    return None if text == "random" else int(text)
+
+
+def _run(path: Path, runner: Runner, args: argparse.Namespace, suites: list[Suite]) -> int:
     targets: list[Target | str]
     if _is_spec(path):
         targets = [spec_target(runner, path, args.against)]
@@ -71,7 +104,10 @@ def _run(path: Path, runner: Runner, args: argparse.Namespace) -> int:
             print(f"{target}", file=sys.stderr)
             continue
         print(target.name)
-        for outcome in check(target, runner, examples=args.examples, seed=args.seed):
+        start = time.monotonic()
+        outcomes = check(target, runner, examples=args.examples, seed=args.seed)
+        suites.append(Suite(target.name, outcomes, time.monotonic() - start))
+        for outcome in outcomes:
             failed += not outcome.passed
             report(outcome)
             if args.save and not outcome.passed:
@@ -101,7 +137,9 @@ def save(outcome: Outcome, folder: Path) -> None:
     for item in outcome.inputs:
         (target / f"{item.name}.{EXTENSIONS.get(Format(item.mime), 'txt')}").write_bytes(item.data)
     (target / "reason.txt").write_text(f"{outcome.reason}\n", encoding="utf-8", newline="\n")
-    (target / "values.json").write_text(json.dumps(outcome.counterexample, indent=2), encoding="utf-8", newline="\n")
+    (target / "values.json").write_text(
+        json.dumps(plain(outcome.counterexample), indent=2, ensure_ascii=False), encoding="utf-8", newline="\n"
+    )
 
 
 if __name__ == "__main__":

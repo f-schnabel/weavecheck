@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Self
 
+from weavecheck.types import read_json, to_json
+
 WORKER = Path(__file__).with_name("java") / "Worker.java"
 type Status = Literal["OK", "COMPILE", "RUNTIME", "TIMEOUT"]
 
@@ -42,7 +44,7 @@ class Result:
         text = self.data.decode("utf-8", errors="replace")
         if self.mime == "application/json":
             with contextlib.suppress(ValueError):
-                text = json.dumps(json.loads(text), ensure_ascii=False)
+                text = to_json(read_json(text))  # compact, numbers exact
         return f"{self.mime}: {text if len(text) <= 400 else text[:397] + '...'}"
 
 

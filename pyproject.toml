@@ -1,10 +1,27 @@
 [project]
 name = "weavecheck"
 version = "0.1.0"
-description = "Property-based testing for DataWeave scripts on a real DataWeave engine"
+description = "Property-based testing for DataWeave scripts and modules, on a real DataWeave engine"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Felix Schnabel" }]
+keywords = ["dataweave", "mulesoft", "mule", "property-based-testing", "hypothesis", "testing"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Testing",
+]
 requires-python = ">=3.14"
 dependencies = ["hypothesis>=6.140"]
+
+[project.urls]
+Repository = "https://github.com/f-schnabel/weavecheck"
+Issues = "https://github.com/f-schnabel/weavecheck/issues"
 
 [project.scripts]
 weavecheck = "weavecheck.cli:main"
@@ -13,7 +30,7 @@ weavecheck = "weavecheck.cli:main"
 dev = ["pytest>=8", "ruff>=0.13"]
 
 [build-system]
-requires = ["uv_build>=0.9,<0.10"]
+requires = ["uv_build>=0.9,<0.12"]
 build-backend = "uv_build"
 
 [tool.ruff]

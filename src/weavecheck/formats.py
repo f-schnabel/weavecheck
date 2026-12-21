@@ -1,25 +1,51 @@
-"""Input formats: which values each MIME type can carry, how to generate them and how to write them."""
+"""Input formats: which values each MIME type can carry, how to generate them and how to write them.
 
+Generators mix plain random values with edge cases that break DataWeave scripts in practice: empty and blank strings,
+strings that look like numbers, booleans or null, huge and very precise numbers, negative zero, leap days, time zone
+offsets, absent optional fields. Hypothesis shrinks failures towards the simplest of them.
+"""
+
+import base64
 import csv
 import io
-import json
-from datetime import UTC
+from datetime import UTC, timedelta, timezone
+from decimal import Decimal
 from enum import StrEnum
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, quoteattr
 
 from hypothesis import strategies as st
 
-from weavecheck.types import Arr, Lit, Obj, Opaque, Prim, Temporal, Type, Union, Value, generable, show
+from weavecheck.types import (
+    Arr,
+    Element,
+    Field,
+    Lit,
+    Obj,
+    Opaque,
+    Prim,
+    QName,
+    Ref,
+    Repeated,
+    Tagged,
+    Type,
+    Union,
+    Value,
+    generable,
+    show,
+    to_json,
+)
 
 
 class Format(StrEnum):
     JSON = "application/json"
     XML = "application/xml"
     CSV = "application/csv"
-    DW = "application/dw"  # DataWeave literals: function arguments, with real dates and times
+    DW = "application/dw"  # DataWeave values: function arguments, with real dates, attributes, ranges...
 
 
 EXTENSIONS = {Format.JSON: "json", Format.XML: "xml", Format.CSV: "csv", Format.DW: "dwl"}
+MAX_DEPTH = 3  # recursive types: below this depth, arrays are empty and optional fields absent
+TEXT_ONLY = ("Range",)  # tagged kinds that only DataWeave values carry
 
 
 class UnsupportedType(ValueError):
@@ -30,32 +56,59 @@ def validate(type_: Type, fmt: Format) -> None:
     """Reject types weavecheck cannot generate or the format cannot represent, before generating anything."""
     if part := generable(type_):
         raise UnsupportedType(f"cannot generate {part} values (in {show(type_)})")
+    if fmt is not Format.DW and (kind := _needs_dw(type_, frozenset())):
+        raise UnsupportedType(f"{fmt} cannot carry {kind} values; use application/dw")
     if fmt is Format.XML:
-        if not (isinstance(type_, Obj) and len(type_.fields) == 1 and not type_.fields[0].optional):
+        if not (isinstance(type_, Obj) and len(type_.fields) == 1 and not type_.fields[0].optional and not type_.rest):
             raise UnsupportedType(f"XML input needs one root element, as `{{root: ...}}`, not {show(type_)}")
-        _check_xml(type_.fields[0].type, top=True)
+        if type_.fields[0].repeated or isinstance(type_.fields[0].type, Arr):
+            raise UnsupportedType(f"the XML root element cannot repeat: {show(type_)}")
+        _check_xml(type_.fields[0].type, frozenset())
     elif fmt is Format.CSV:
         if not (isinstance(type_, Arr) and isinstance(type_.item, Obj)):
             raise UnsupportedType(f"CSV input needs Array<{{column: ...}}>, not {show(type_)}")
-        for field in type_.item.fields:
-            if not _scalar(field.type):
-                raise UnsupportedType(f"CSV column {field.key!r} must be scalar, not {show(field.type)}")
+        if type_.item.rest is not None:
+            raise UnsupportedType("CSV columns must be named, not `_`")
+        for f in type_.item.fields:
+            if not _scalar(f.type) or f.repeated:
+                raise UnsupportedType(f"CSV column {f.key!r} must be scalar, not {show(f.type)}")
 
 
-def _check_xml(type_: Type, *, top: bool = False) -> None:
+def _needs_dw(type_: Type, seen: frozenset[int]) -> str | None:
     match type_:
+        case Prim(name) if name in TEXT_ONLY:
+            return name
+        case Ref() if id(type_) not in seen:
+            return _needs_dw(type_.resolved(), seen | {id(type_)})
+        case Arr(item):
+            return _needs_dw(item, seen)
+        case Obj(fields, rest):
+            types = [f.type for f in fields] + ([rest.type] if rest else [])
+            return next((k for t in types if (k := _needs_dw(t, seen))), None)
+        case Union(options):
+            return next((k for t in options if (k := _needs_dw(t, seen))), None)
+        case _:
+            return None
+
+
+def _check_xml(type_: Type, seen: frozenset[int]) -> None:
+    match type_:
+        case Ref() if id(type_) not in seen:
+            _check_xml(type_.resolved(), seen | {id(type_)})
         case Arr(Arr()):
             raise UnsupportedType(f"XML cannot hold an array directly in an array: {show(type_)}")
         case Arr(item):
-            if top:
-                raise UnsupportedType(f"the XML root element cannot repeat: {show(type_)}")
-            _check_xml(item)
-        case Obj(fields):
-            for field in fields:
-                _check_xml(field.type)
+            _check_xml(item, seen)
+        case Obj(fields, rest):
+            for f in fields:
+                if f.repeated and isinstance(f.type, Arr):
+                    raise UnsupportedType(f"XML cannot repeat an array key: {f.key}")
+                _check_xml(f.type, seen)
+            if rest is not None:
+                _check_xml(rest.type, seen)
         case Union(options):
             for option in options:
-                _check_xml(option, top=top)
+                _check_xml(option, seen)
         case _:
             pass
 
@@ -63,7 +116,7 @@ def _check_xml(type_: Type, *, top: bool = False) -> None:
 def _scalar(type_: Type) -> bool:
     match type_:
         case Prim(name):
-            return name not in ("Object", "Any")
+            return name not in ("Object", "Any", "Range")
         case Lit():
             return True
         case Union(options):
@@ -72,30 +125,68 @@ def _scalar(type_: Type) -> bool:
             return False
 
 
+EDGE_TEXT = [
+    " ", "  a ", "0", "007", "-1", "1.50", "1e3", "true", "false", "null", "NaN", "Infinity",
+    "\n", "\t", "a,b", '"', "'", "<a>", "&amp;", "]]>", "$(x)", "${x}", "\\", "ä", "ß", "İ", "😀", "\u200b", "\u05d0",
+]  # fmt: skip
+EDGE_NUMBERS = [
+    Decimal("0.1"), Decimal("-0.0"), Decimal("0.30000000000000004"), Decimal("1E+400"), Decimal("1E-400"),
+    Decimal("123456789012345678901234567890.123456789"), 2**31, -(2**31) - 1, 2**53 + 1, 2**63, -(2**64),
+]  # fmt: skip
+OFFSETS = [UTC] + [timezone(timedelta(minutes=m)) for m in (60, -300, 330, 345, 840, -720)]
+
+
 def _text(fmt: Format) -> st.SearchStrategy[str]:
     if fmt is Format.XML:  # XML 1.0 cannot carry control characters other than tab/newline
         characters = st.characters(exclude_categories=("Cs", "Cn", "Cc")) | st.sampled_from("\t\n")
+        edges = [e for e in EDGE_TEXT if e.isprintable() or e in "\t\n"]
     else:
         characters = st.characters(exclude_categories=("Cs", "Cn"))
-    return st.text(characters, max_size=12)
+        edges = EDGE_TEXT
+    return st.text(characters, max_size=12) | st.sampled_from(edges) | st.text(characters, min_size=50, max_size=300)
 
 
 def _keys(fmt: Format) -> st.SearchStrategy[str]:
-    return st.from_regex(r"[a-z][a-z0-9]{0,5}", fullmatch=True) if fmt is Format.XML else st.text(max_size=6)
+    if fmt is Format.XML:
+        return st.from_regex(r"[a-z][a-z0-9]{0,5}", fullmatch=True)
+    return st.text(max_size=6) | st.sampled_from(["", " ", "a b", "$", "@", "1"])
 
 
-NUMBERS: st.SearchStrategy[Value] = st.integers() | st.floats(allow_nan=False, allow_infinity=False)
-TEMPORAL: dict[str, st.SearchStrategy[Value]] = {
-    "Date": st.dates().map(lambda d: Temporal(d.isoformat())),
-    "DateTime": st.datetimes(timezones=st.just(UTC)).map(lambda d: Temporal(d.isoformat().replace("+00:00", "Z"))),
-    "LocalDateTime": st.datetimes().map(lambda d: Temporal(d.isoformat())),
-    "Time": st.times(timezones=st.just(UTC)).map(lambda t: Temporal(t.isoformat().replace("+00:00", "Z"))),
-    "LocalTime": st.times().map(lambda t: Temporal(t.isoformat())),
+NUMBERS: st.SearchStrategy[Value] = (
+    st.integers()
+    | st.floats(allow_nan=False, allow_infinity=False)
+    | st.sampled_from(EDGE_NUMBERS)
+    | st.decimals(allow_nan=False, allow_infinity=False)
+)
+
+
+def _iso(value: object) -> str:
+    return value.isoformat().replace("+00:00", "Z")  # type: ignore[attr-defined]
+
+
+def _period() -> st.SearchStrategy[str]:
+    small = st.integers(0, 40)
+    date = st.builds(lambda y, m, d: f"P{y}Y{m}M{d}D", small, small, small)
+    time = st.builds(lambda h, m, s: f"PT{h}H{m}M{s}S", small, small, small)
+    return date | time | st.sampled_from(["P0D", "P1D", "PT0S", "P1W", "-P1D"])
+
+
+TAGGED: dict[str, st.SearchStrategy[str | tuple[int, int]]] = {
+    "Date": st.dates().map(_iso),
+    "DateTime": st.datetimes(timezones=st.sampled_from(OFFSETS)).map(_iso),
+    "LocalDateTime": st.datetimes().map(_iso),
+    "Time": st.times(timezones=st.sampled_from(OFFSETS)).map(_iso),
+    "LocalTime": st.times().map(_iso),
+    "Period": _period(),
+    "TimeZone": st.sampled_from(["Z", "+00:00", "+01:00", "-05:00", "+05:30", "+14:00", "-12:00", "Europe/Berlin"]),
+    "Binary": st.binary(max_size=16).map(lambda b: base64.b64encode(b).decode()),
+    "Range": st.tuples(st.integers(-5, 20), st.integers(-5, 20)),
 }
 
 
-def strategy(type_: Type, fmt: Format) -> st.SearchStrategy[Value]:
+def strategy(type_: Type, fmt: Format, depth: int = 0) -> st.SearchStrategy[Value]:
     """Values of `type_` that `fmt` can carry."""
+    deep = depth >= MAX_DEPTH
     match type_:
         case Prim("String"):
             return _text(fmt)
@@ -110,28 +201,77 @@ def strategy(type_: Type, fmt: Format) -> st.SearchStrategy[Value]:
         case Prim("Object"):
             return st.dictionaries(_keys(fmt), _any(fmt), max_size=4)
         case Prim(name):
-            return TEMPORAL[name]
+            return TAGGED[name].map(lambda v, kind=name: Tagged(kind, v))
         case Opaque(name):
             raise UnsupportedType(f"cannot generate {name} values")
+        case Ref():
+            if depth > 4 * MAX_DEPTH:
+                raise UnsupportedType(f"recursive type {type_.name} has no finite values")
+            return strategy(type_.resolved(), fmt, depth + 1)
         case Lit(value):
             return st.just(value)
         case Arr(item):
-            return st.lists(strategy(item, fmt), max_size=6)
-        case Obj(fields):
-            required = {f.key: strategy(f.type, fmt) for f in fields if not f.optional}
-            optional = {f.key: strategy(f.type, fmt) for f in fields if f.optional}
-            order = [f.key for f in fields]
-            return st.fixed_dictionaries(required, optional=optional).map(
-                lambda d: {key: d[key] for key in order if key in d}
-            )
+            return st.just([]) if deep else st.lists(strategy(item, fmt, depth), max_size=6)
+        case Obj(fields, rest):
+            return _object(fields, rest, fmt, depth)
         case Union(options):
-            return st.one_of(*(strategy(option, fmt) for option in options))
+            if deep and (finite := [o for o in options if not _recursive(o, frozenset())]):
+                options = tuple(finite)
+            return st.one_of(*(strategy(option, fmt, depth) for option in options))
+
+
+def _object(fields: tuple[Field, ...], rest: Field | None, fmt: Format, depth: int) -> st.SearchStrategy[Value]:
+    deep = depth >= MAX_DEPTH
+    required = {f.key: _field(f, fmt, depth) for f in fields if not f.optional}
+    optional = {} if deep else {f.key: _field(f, fmt, depth) for f in fields if f.optional}
+    keys = {f.key: QName(f.key, f.namespace) if f.namespace and fmt is Format.XML else f.key for f in fields}
+    extra: st.SearchStrategy[dict[str, Value]] = st.just({})
+    if rest is not None:
+        least = 0 if rest.optional else 1
+        extra = st.dictionaries(
+            _keys(fmt).filter(lambda k: k not in keys),
+            strategy(rest.type, fmt, depth),
+            min_size=least,
+            max_size=least if deep else 3,
+        )
+
+    def build(found: dict[str, Value], more: dict[str, Value]) -> dict[str, Value]:
+        return {keys[key]: found[key] for key in keys if key in found} | more
+
+    return st.builds(build, st.fixed_dictionaries(required, optional=optional), extra)
+
+
+def _field(f: Field, fmt: Format, depth: int) -> st.SearchStrategy[Value]:
+    value = strategy(f.type, fmt, depth)
+    if f.attributes and fmt in (Format.XML, Format.DW):
+        attributes = _object(f.attributes, None, fmt, depth)
+        value = st.builds(lambda a, v: Element(attributes=a, value=v), attributes, value)
+    if f.repeated:
+        return st.lists(value, min_size=1, max_size=1 if depth >= MAX_DEPTH else 3).map(
+            lambda items: items[0] if len(items) == 1 else Repeated(items)
+        )
+    return value
+
+
+def _recursive(type_: Type, seen: frozenset[int]) -> bool:
+    """Whether every value of `type_` may need another value of a recursive type (outside arrays)."""
+    match type_:
+        case Ref():
+            return True
+        case Obj(fields, _):
+            return any(not f.optional and _recursive(f.type, seen) for f in fields)
+        case Union(options):
+            return all(_recursive(option, seen) for option in options)
+        case _:
+            return False
 
 
 def _any(fmt: Format) -> st.SearchStrategy[Value]:
     if fmt is Format.XML:  # no arrays in arrays, and no way to tell an array of one from its item
         return st.recursive(_text(fmt), lambda inner: st.dictionaries(_keys(fmt), inner, max_size=3), max_leaves=8)
     scalars = st.none() | st.booleans() | NUMBERS | _text(fmt)
+    if fmt is Format.DW:
+        scalars |= st.one_of(*(strategy(Prim(kind), fmt) for kind in ("Date", "DateTime", "LocalTime")))
     return st.recursive(
         scalars,
         lambda inner: st.lists(inner, max_size=3) | st.dictionaries(_keys(fmt), inner, max_size=3),
@@ -140,9 +280,10 @@ def _any(fmt: Format) -> st.SearchStrategy[Value]:
 
 
 def encode(value: Value, type_: Type, fmt: Format) -> bytes:
+    """`value` as `fmt` text, for the engine and for people."""
     match fmt:
         case Format.JSON:
-            return json.dumps(value, ensure_ascii=False).encode()
+            return to_json(value).encode()
         case Format.DW:
             return dw_literal(value).encode()
         case Format.XML:
@@ -151,7 +292,7 @@ def encode(value: Value, type_: Type, fmt: Format) -> bytes:
             return ('<?xml version="1.0" encoding="UTF-8"?>\n' + _element(root, content)).encode()
         case Format.CSV:
             assert isinstance(type_, Arr) and isinstance(type_.item, Obj) and isinstance(value, list)
-            columns = [field.key for field in type_.item.fields]
+            columns = [f.key for f in type_.item.fields]
             out = io.StringIO()
             writer = csv.writer(out, lineterminator="\n")
             writer.writerow(columns)
@@ -162,40 +303,79 @@ def encode(value: Value, type_: Type, fmt: Format) -> bytes:
 
 
 def dw_literal(value: Value) -> str:
+    """`value` as a DataWeave expression."""
     match value:
         case None:
             return "null"
         case bool():
             return str(value).lower()
-        case int() | float():
+        case int() | Decimal():
+            return str(value)
+        case float():
             return repr(value)
-        case Temporal():
-            return f"|{value}|"
+        case Tagged(kind, inner):
+            if isinstance(inner, tuple):
+                return f"({inner[0]} to {inner[1]})"
+            if kind == "Binary":
+                return f'("{inner}" as Binary {{base: "64"}})'
+            return f"|{inner}|"
         case str():
             return _dw_string(value)
+        case Element():
+            return dw_literal(value["value"])
         case list():
             return "[" + ", ".join(dw_literal(item) for item in value) + "]"
         case dict():
-            return "{" + ", ".join(f"{_dw_string(k)}: {dw_literal(v)}" for k, v in value.items()) + "}"
+            entries = []
+            for key, found in value.items():
+                for item in found if isinstance(found, Repeated) else [found]:
+                    attributes = ""
+                    if isinstance(item, Element) and item["attributes"]:
+                        inner = ", ".join(f"{_dw_string(k)}: {dw_literal(v)}" for k, v in item["attributes"].items())
+                        attributes = f" @({inner})"
+                    entries.append(f"{_dw_string(key)}{attributes}: {dw_literal(item)}")
+            return "{" + ", ".join(entries) + "}"
 
 
 def _dw_string(text: str) -> str:
-    return json.dumps(text, ensure_ascii=False).replace("$", "\\$")  # `$` starts interpolation in DataWeave strings
+    return to_json(text).replace("$", "\\$")  # `$` starts interpolation in DataWeave strings
 
 
-def _element(name: str, value: Value) -> str:
-    if isinstance(value, list):
-        return "".join(_element(name, item) for item in value)
+def _element(name: str, value: Value, prefixes: dict[str, str] | None = None) -> str:
+    prefixes = {} if prefixes is None else prefixes
+    given: dict[str, Value] = {}
+    if isinstance(value, Element):
+        given, value = value["attributes"], value["value"]  # type: ignore[assignment]
+    if isinstance(value, list):  # array items: repeated elements, each with the attributes
+        return "".join(_element(name, Element(attributes=given, value=v) if given else v, prefixes) for v in value)
+    attributes = "".join(f" {k}={quoteattr(_scalar_text(v))}" for k, v in given.items())
+    tag = name
+    if isinstance(name, QName) and name.namespace:
+        if name.namespace not in prefixes:
+            prefixes[name.namespace] = f"ns{len(prefixes)}"
+            attributes += f" xmlns:{prefixes[name.namespace]}={quoteattr(name.namespace)}"
+        tag = f"{prefixes[name.namespace]}:{name}"
     if value is None:
-        return f"<{name}/>"
+        return f"<{tag}{attributes}/>"
     if isinstance(value, dict):
-        return f"<{name}>{''.join(_element(key, child) for key, child in value.items())}</{name}>"
-    return f"<{name}>{escape(_scalar_text(value))}</{name}>"
+        children = "".join(
+            _element(key, item, prefixes)
+            for key, found in value.items()
+            for item in (found if isinstance(found, Repeated) else [found])
+        )
+        return f"<{tag}{attributes}>{children}</{tag}>"
+    return f"<{tag}{attributes}>{escape(_scalar_text(value))}</{tag}>"
 
 
 def _scalar_text(value: Value) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, bool):
-        return str(value).lower()
-    return str(value)
+    match value:
+        case None:
+            return ""
+        case bool():
+            return str(value).lower()
+        case Tagged():
+            return value.text
+        case float():
+            return repr(value)
+        case _:
+            return str(value)

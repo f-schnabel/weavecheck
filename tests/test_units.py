@@ -1,3 +1,4 @@
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -6,7 +7,25 @@ from hypothesis import strategies as st
 
 from weavecheck import dwl
 from weavecheck.formats import Format, UnsupportedType, dw_literal, encode, strategy, validate
-from weavecheck.types import Arr, Field, Lit, Obj, Opaque, Prim, Temporal, Type, Union, from_description, mismatch
+from weavecheck.types import (
+    Arr,
+    Element,
+    Field,
+    Lit,
+    Obj,
+    Opaque,
+    Prim,
+    QName,
+    Ref,
+    Repeated,
+    Tagged,
+    Type,
+    Union,
+    from_description,
+    mismatch,
+    read_json,
+    to_json,
+)
 
 N, S = Prim("Number"), Prim("String")
 
@@ -60,7 +79,7 @@ TYPES = [
 @pytest.mark.parametrize("type_", TYPES)
 @given(data=st.data())
 def test_generated_values_conform(type_: Type, data: st.DataObject) -> None:
-    assert mismatch(data.draw(strategy(type_, Format.JSON)), type_) is None
+    assert mismatch(read_json(to_json(data.draw(strategy(type_, Format.JSON)))), type_) is None
 
 
 def test_xml_repeats_array_items_as_elements() -> None:
@@ -75,8 +94,8 @@ def test_csv_writes_header_and_empty_nulls() -> None:
 
 
 def test_dw_literals_keep_dates_and_escape_interpolation() -> None:
-    value = {"a $b": [Temporal("2020-01-01"), "$(x)", 1.5e-7, None]}
-    assert dw_literal(value) == '{"a \\$b": [|2020-01-01|, "\\$(x)", 1.5e-07, null]}'
+    value = {"a $b": [Tagged("Date", "2020-01-01"), "$(x)", 1.5e-7, None, Decimal("1E+400"), Tagged("Range", (1, 3))]}
+    assert dw_literal(value) == '{"a \\$b": [|2020-01-01|, "\\$(x)", 1.5e-07, null, 1E+400, (1 to 3)]}'
 
 
 @pytest.mark.parametrize(
@@ -121,3 +140,94 @@ def test_module_root_is_mule_resources(tmp_path: Path) -> None:
     root = dwl.module_root(module)
     assert root == (tmp_path / "src/main/resources").resolve()
     assert dwl.module_name(module, root) == "lib::text::Strings"
+
+
+RECURSIVE = {
+    "kind": "Object",
+    "name": "Tree",
+    "fields": [
+        {"key": "v", "optional": False, "type": {"kind": "Number"}},
+        {"key": "kids", "optional": False, "type": {"kind": "Array", "item": {"kind": "Ref", "name": "Tree"}}},
+    ],
+}
+
+
+def test_recursive_types_resolve_and_generate_finite_values() -> None:
+    tree = from_description(RECURSIVE)
+    assert isinstance(tree, Obj)
+    kids = tree.fields[1].type
+    assert isinstance(kids, Arr) and isinstance(kids.item, Ref) and kids.item.resolved() is tree
+
+    @given(strategy(tree, Format.JSON))
+    def conforms(value: object) -> None:
+        assert mismatch(read_json(to_json(value)), tree) is None  # type: ignore[arg-type]
+
+    conforms()
+
+
+def test_reads_attributes_repetition_and_wildcard_keys() -> None:
+    description = {
+        "kind": "Object",
+        "fields": [
+            {
+                "key": "a",
+                "namespace": "urn:x",
+                "optional": False,
+                "repeated": True,
+                "attributes": [{"key": "id", "optional": True, "type": {"kind": "Number"}}],
+                "type": {"kind": "String"},
+            },
+            {"key": "_", "optional": False, "type": {"kind": "Boolean"}},
+        ],
+    }
+    assert from_description(description) == Obj(
+        (Field("a", S, repeated=True, namespace="urn:x", attributes=(Field("id", N, optional=True),)),),
+        rest=Field("_", Prim("Boolean")),
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "type_", "expected"),
+    [
+        ('{"a": 1, "a": 2}', Obj((Field("a", N, repeated=True),)), None),
+        ('{"a": 1, "a": 2}', Obj((Field("a", N),)), "$: key 'a' occurs 2 times"),
+        ('{"a": 1, "b": "x"}', Obj((Field("a", N),), rest=Field("_", N)), '$.b: expected Number, got "x"'),
+        ('{"a": 1}', Obj((Field("a", N),), rest=Field("_", N)), "$: needs a key besides ['a']"),
+        ("{}", Obj((), rest=Field("_", N, optional=True)), None),
+        ('"1893-01-01T00:53:28+00:53:28"', Prim("DateTime"), None),
+        ("[1E+400, 0.1]", Arr(N), None),
+        ("1.0", Lit(1), None),
+        ('"P1Y2M"', Prim("Period"), None),
+    ],
+)
+def test_mismatch_on_engine_json(text: str, type_: Type, expected: str | None) -> None:
+    assert mismatch(read_json(text), type_) == expected
+
+
+def test_infinity_is_not_json() -> None:
+    with pytest.raises(ValueError, match="Infinity"):
+        read_json("[Infinity]")
+
+
+def test_json_keeps_repeated_keys_and_exact_numbers() -> None:
+    value = {"a": Repeated([1, 2]), "n": Decimal("1E+400"), "d": Tagged("Date", "2020-02-29")}
+    assert to_json(value) == '{"a": 1, "a": 2, "n": 1E+400, "d": "2020-02-29"}'
+
+
+def test_tagged_json_wraps_objects_and_special_values() -> None:
+    value = {"$wc": Element(attributes={"id": 1}, value=Tagged("Range", (1, 2)))}
+    assert to_json(value, tagged=True) == (
+        '{"$wc": "Obj", "pairs": [{"k": "$wc", "a": {"$wc": "Obj", "pairs": [{"k": "id", "a": {"$wc": "Obj", '
+        '"pairs": []}, "v": 1}]}, "v": {"$wc": "Range", "from": 1, "to": 2}}]}'
+    )
+
+
+def test_xml_writes_attributes_namespaces_and_repeats() -> None:
+    root = {"r": {QName("a", "urn:x"): Repeated([Element(attributes={"id": 1}, value="x"), "y"])}}
+    xml = encode(root, Obj(()), Format.XML).decode()
+    assert xml.endswith('<r><ns0:a id="1" xmlns:ns0="urn:x">x</ns0:a><ns0:a>y</ns0:a></r>')
+
+
+def test_range_needs_dataweave_values() -> None:
+    with pytest.raises(UnsupportedType, match="application/dw"):
+        validate(Prim("Range"), Format.JSON)

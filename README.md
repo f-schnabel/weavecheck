@@ -1,15 +1,31 @@
 # weavecheck
 
-Property-based testing for DataWeave. weavecheck generates inputs from DataWeave types, runs scripts and module
-functions on a real DataWeave engine, and shrinks every failure to a minimal input (via
-[Hypothesis](https://hypothesis.works)). Specs are DataWeave too.
+Property-based testing for [DataWeave](https://docs.mulesoft.com/dataweave/latest/). weavecheck generates inputs from
+DataWeave types, runs your scripts and module functions on a real DataWeave engine, and shrinks every failure to a
+minimal input (via [Hypothesis](https://hypothesis.works)). Specs are DataWeave too.
 
-Status: prototype.
+```
+examples/orders-xml/transform.spec.dwl
+  FAIL  runs without errors
+        RUNTIME: You called the function 'map' with these arguments:
+          1: Object ({id: "0",customer: null})
+        minimal input:
+          payload (application/xml):
+            <orders><order><id>0</id><customer></customer></order></orders>
+```
+
+One `<order>` reads as an object, not an array: the kind of bug that example-based tests miss.
+
+Status: alpha. Not affiliated with or endorsed by MuleSoft or Salesforce.
+
+## Requirements
+
+- Python 3.14 and [uv](https://docs.astral.sh/uv/).
+- Java 17+.
+- The jars of a DataWeave runtime: a Mule 4 runtime folder, or its `services/mule-service-weave-*/lib`. weavecheck
+  does not ship them (they are not under an open-source license). Tested with DataWeave 2.9.
 
 ## Run
-
-Needs Java 17+ and the jars of a DataWeave runtime: a Mule runtime folder, or its
-`services/mule-service-weave-*/lib`.
 
 ```sh
 uv sync
@@ -19,9 +35,17 @@ uv run weavecheck examples/modules/Strings.dwl      # every typed function of a 
 uv run weavecheck examples/refactor/new.spec.dwl --against examples/refactor/old.dwl
 ```
 
-Options: `--examples N`, `--seed N`, `--save DIR` (counterexample inputs as files), `--modules DIR` (extra import
-root; the nearest `src/main/resources`, else the file's folder, is one already). Exit code: 0 all checks hold,
-1 a check failed, 2 spec or engine error.
+| Option | Meaning |
+|---|---|
+| `-n`, `--examples N` | generated inputs per search (default 200); a target with k failing checks runs up to k+1 searches |
+| `--seed N` / `--seed random` | random seed (default 0: every run tries the same inputs, so CI is reproducible) |
+| `--against OLD` | old script; its output is the spec body's second argument |
+| `--save DIR` | write each counterexample's inputs (and `values.json`, `reason.txt`) to files |
+| `--junit FILE` | JUnit XML report for CI: a test suite per target, a test case per check |
+| `--modules DIR` | extra import root; the nearest `src/main/resources`, else the file's folder, is one already |
+| `--timeout S` | seconds per evaluation (default 10); a hung engine is restarted |
+
+Exit code: 0 all checks hold, 1 a check failed, 2 spec or engine error.
 
 ## Specs
 
@@ -38,28 +62,64 @@ output application/json
 }
 ```
 
-- `input` directives: the inputs to generate, their types and MIME types (`application/json`, `application/xml`
-  with arrays as repeated elements, `application/csv`; reader properties after the MIME type).
-- Body: a function returning an object of named checks, each must be `true`. Parameters count by position, names
-  are free: the script's output, then (optional) the `--against` script's output, e.g. `(x, old) -> {same: x == old}`.
+- `input` directives: the inputs to generate, their types and MIME types (`application/json`, `application/xml`,
+  `application/csv`, `application/dw`; reader properties after the MIME type).
+- Body: a function returning an object of named checks; each must be `true`. Parameters count by position, names are
+  free: the script's output, then (optional) the `--against` script's output, e.g. `(x, old) -> {same: x == old}`.
 - Always checked: the script runs without errors, and its output conforms to the first parameter's type.
 - No script next to the spec (or a module there): the body takes no parameters and checks whatever it calls, e.g.
   `() -> {idempotent: slug(slug(s)) == slug(s)}`.
 
-Types are read by the engine (`dw::core::Types`), so specs use full DataWeave type syntax and imported types.
+The engine reads the types (`dw::core::Types`), so specs use full DataWeave type syntax and import types from your
+modules. A script cannot export its types; put shared ones in a module that both import.
 
 ## Modules without specs
 
-`weavecheck Module.dwl` calls each public function with arguments generated from its parameter types (as DataWeave
-literals, so dates are real dates) and checks it runs and returns its declared type. Functions with untyped,
-function-typed or generic parameters, and overloads, are skipped with a note.
+`weavecheck Module.dwl` calls each public function with arguments generated from its parameter types and checks that
+it runs and returns its declared type. Functions with untyped, function-typed or generic parameters, and overloads,
+are skipped with a note.
+
+## What gets generated
+
+| Type | Values |
+|---|---|
+| `String` | random Unicode (also long), plus edge cases: `""`, blanks, `"0"`, `"007"`, `"1e3"`, `"true"`, `"null"`, `"NaN"`, newlines, quotes, `<`, `&amp;`, `$(x)`, emoji, zero-width and RTL characters |
+| `Number` | integers of any size, doubles, exact decimals; `0.1`, `-0.0`, `1E+400`, `1E-400`, 30-digit decimals, 2^63 |
+| `Boolean`, `Null`, literals, unions | as declared |
+| `Date`, `DateTime`, `LocalDateTime`, `Time`, `LocalTime` | years 1–9999, leap days, offsets from -12:00 to +14:00 including +05:45 |
+| `Period`, `TimeZone`, `Binary`, `Range` | ISO periods (with time parts), offsets and zone ids, bytes, `a to b` |
+| `Array<T>` | 0–6 items (XML: repeated elements, so one item reads as an object) |
+| `{a: T, b?: U}` | `b` present or absent; extra keys only through `_` |
+| `{_: T}` / `{_?: T}` | 1–3 / 0–3 keys of any name (JSON: also `""`, `" "`, `"$"`) |
+| `{k*: T}` | the key repeated 1–3 times |
+| `{k @(id: Number): T}` | XML attributes (and DataWeave values); JSON has none |
+| `ns#key` | XML namespaces |
+| recursive types | depth-limited trees |
+| `Any` | JSON-like values (XML: text and elements; `application/dw`: also dates) |
+| `Object` | any object |
+
+NaN and Infinity do not exist in DataWeave: numbers are exact decimals, so weavecheck tests huge and very precise
+numbers instead. Outputs are read with exact decimals too.
+
+Output checks are deep (every array item, every key); the engine's own `is` and parameter checks look at arrays
+shallowly. Not checked on outputs: attributes, closed (`{| |}`) and ordered (`{- -}`) objects, and type metadata such
+as `String {format: ...}`, which `dw::core::Types` does not expose.
+
+## Security
+
+Specs, scripts and modules run with the engine's full power: DataWeave can call Java and read files. Run weavecheck
+only on code you trust.
 
 ## Tests
 
-`uv run pytest`; the end-to-end tests run only with `WEAVECHECK_DW_LIB` set.
+`uv run pytest`; the end-to-end tests run only with `WEAVECHECK_DW_LIB` set. CI runs lint and unit tests.
 
 ## Next
 
-- Inputs typed from RAML/OAS/JSON Schema/XSD; XML attributes and namespaces; more formats.
-- Function arguments for function-typed and generic parameters.
+- Inputs typed from RAML/OAS/JSON Schema/XSD; more formats (YAML, flat files, Excel).
+- Arguments for function-typed and generic parameters; overloads.
 - Compare several DataWeave versions; Mule flows via MUnit.
+
+## License
+
+[MIT](LICENSE)
