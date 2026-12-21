@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Self
 
-from weavecheck import download
+from weavecheck import download, dwl
 from weavecheck.values import read_json, to_json
 
 WORKER = Path(__file__).with_name("java") / "Worker.java"
@@ -117,7 +117,7 @@ class Engine:
                 "-Dfile.encoding=UTF-8",
                 f"-Djava.io.tmpdir={self.tmp}",
                 "-cp",
-                os.pathsep.join([str(self.lib / "*"), *map(str, self.modules)]),
+                os.pathsep.join([str(self.lib / "*"), str(dwl.MODULES), *map(str, self.modules)]),
                 str(WORKER),
             ],
             stdin=subprocess.PIPE,
