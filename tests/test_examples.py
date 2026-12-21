@@ -9,6 +9,7 @@ from weavecheck import dwl
 from weavecheck.check import check
 from weavecheck.engine import Engine, find_lib
 from weavecheck.targets import FunctionTarget, Runner, function_targets, spec_target
+from weavecheck.types import Tagged
 
 EXAMPLES = Path(__file__).parents[1] / "examples"
 
@@ -129,3 +130,20 @@ def test_metadata_limits_arguments_and_results(runner: Runner) -> None:
             "$: expected Number {minimum: 0, multipleOf: 1}, got 0.99",
         )
     }
+
+
+def test_assume_skips_inputs(runner: Runner) -> None:
+    found = failures(runner, "stays/nights.spec.dwl")
+    assert found == {"at least one night": "is false", "nights are the days between": "is false"}
+    target = spec_target(runner, EXAMPLES / "stays/nights.spec.dwl", None)
+    [first, *_] = [o for o in check(target, runner, examples=100, seed=0) if not o.passed]
+    assert first.counterexample == {
+        "payload": {"checkIn": Tagged("Date", "2000-01-01"), "checkOut": Tagged("Date", "2000-02-01")}
+    }
+
+
+def test_assume_false_for_every_input(runner: Runner, tmp_path: Path) -> None:
+    spec = tmp_path / "never.spec.dwl"
+    spec.write_text("%dw 2.0\ninput n: Number application/json\nvar assume = false\n---\n() -> {small: n < 10}\n")
+    [outcome] = check(spec_target(runner, spec, None), runner, examples=50, seed=0)
+    assert outcome.name == "assume holds for some inputs" and not outcome.passed

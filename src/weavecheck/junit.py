@@ -37,7 +37,7 @@ def write(suites: list[Suite], path: Path) -> None:
 
 
 def _details(outcome: Outcome) -> str:
-    lines = [outcome.reason or "", "", "minimal input:"]
+    lines = [outcome.reason or ""] + (["", "minimal input:"] if outcome.inputs else [])
     for item in outcome.inputs:
         lines += [f"{item.name} ({item.mime}):", item.data.decode(errors="replace")]
     if outcome.output is not None and outcome.output.ok:

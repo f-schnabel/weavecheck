@@ -128,7 +128,8 @@ def report(outcome: Outcome) -> None:
     print(f"  FAIL  {outcome.name}")
     for line in (outcome.reason or "").splitlines():
         print(f"        {line}")
-    print("        minimal input:")
+    if outcome.inputs:
+        print("        minimal input:")
     for item in outcome.inputs:
         print(f"          {item.name} ({item.mime}):")
         for line in item.data.decode().splitlines() or [""]:

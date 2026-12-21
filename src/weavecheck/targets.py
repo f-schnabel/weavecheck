@@ -22,6 +22,7 @@ from weavecheck.types import Opaque, Prim, Type, Value, from_description, mismat
 type Values = dict[str, Value]
 type Checks = dict[str, str | None]  # check name: why it failed, or None
 RUNS = "runs without errors"
+ASSUME_RUNS = "assume evaluates"
 ACTUAL, EXPECTED = "weavecheckActual", "weavecheckExpected"
 
 
@@ -87,8 +88,13 @@ class Target:
     def output(self, runner: Runner, values: Values) -> Result | None:
         return None
 
-    def checks(self, runner: Runner, values: Values) -> Checks:
+    def checks(self, runner: Runner, values: Values) -> Checks | None:
+        """Each check's outcome; None: the spec's `assume` skips these inputs."""
         raise NotImplementedError
+
+    @property
+    def assumes(self) -> bool:
+        return False
 
 
 @dataclass(frozen=True)
@@ -104,9 +110,21 @@ class SpecTarget(Target):
             return None
         return runner.run(self.script, self.inputs(values), what="the script")
 
-    def checks(self, runner: Runner, values: Values) -> Checks:
+    @property
+    def assumes(self) -> bool:
+        return self.spec.assumes()
+
+    def checks(self, runner: Runner, values: Values) -> Checks | None:
         inputs = self.inputs(values)
         checks: Checks = {}
+        if self.assumes:
+            assumed = runner.run(dwl.assume_call(self.spec), inputs, what="the spec's assume")
+            value, unreadable = runner.json(assumed) if assumed.ok else (None, assumed.describe())
+            if unreadable or not isinstance(value, bool):
+                return {ASSUME_RUNS: unreadable or f"assume must be a Boolean, got {to_json(value)}"}
+            if not value:
+                return None
+            checks[ASSUME_RUNS] = None
         arguments: list[Input] = []
         if self.script is not None:
             actual = runner.run(self.script, inputs, what="the script")

@@ -79,6 +79,11 @@ Put `x.spec.dwl` next to the script `x.dwl` it tests. In the example above, weav
 - Body: a function returning an object of named checks; each must be `true`. Parameters count by position, names are
   free: the script's output, then (optional) the `--against` script's output, e.g. `(x, old) -> {same: x == old}`.
 - Always checked: the script runs without errors, and its output conforms to the first parameter's type.
+- `var assume`: a condition on the inputs; inputs where it is false are skipped (neither tested nor shrunk to). For
+  rules across inputs, e.g. `var assume = (payload.checkIn as Date) < (payload.checkOut as Date)`
+  ([example](examples/stays/nights.spec.dwl)). Restrict single values with [type metadata](#restricting-values)
+  instead: it generates only valid values, where `assume` discards invalid ones. weavecheck reports an `assume` that
+  fails to evaluate, and one that is false for every generated input.
 - No script next to the spec (or a module there): the body takes no parameters and checks whatever it calls, e.g.
   `() -> {idempotent: slug(slug(s)) == slug(s)}`.
 

@@ -56,6 +56,10 @@ class Source:
         """The header without `%dw`, `input` and `output` directives: types, imports, variables and functions."""
         return OUTPUT.sub("", INPUT.sub("", VERSION.sub("", self.header))).strip()
 
+    def assumes(self) -> bool:
+        """Whether the header declares `var assume`: a condition on the inputs, false for inputs to skip."""
+        return re.search(r"^[ \t]*var[ \t]+assume\b", _top_level(self.header), re.M) is not None
+
     def functions(self) -> tuple[list[str], list[str]]:
         """Public function names declared once, and those declared more than once (overloads)."""
         top = _top_level(self.header)
@@ -262,16 +266,26 @@ def spec_introspection(spec: Source) -> str:
     aliases = "\n".join(f"type WeavecheckIn_{i.name} = {i.type}" for i in inputs)
     described = ", ".join(f'"{i.name}": weavecheckDescribe(WeavecheckIn_{i.name}, [])' for i in inputs)
     return (
-        f"%dw 2.0\nimport dw::core::Types\n{spec.declarations()}\n{aliases}\n{DESCRIBE}\n"
+        f"%dw 2.0\nimport dw::core::Types\n{_lazy_assume(spec.declarations())}\n{aliases}\n{DESCRIBE}\n"
         f"var {SPEC_VALUE} = {spec.body}\noutput application/json\n---\n"
         f"{{inputs: {{{described}}}, signature: weavecheckSignature({SPEC_VALUE})}}"
     )
 
 
+def _lazy_assume(declarations: str) -> str:
+    """`var assume` as a function: evaluated only when weavecheck asks (not on dummy or rejected inputs)."""
+    return re.sub(r"^([ \t]*)var([ \t]+assume)\b", r"\1fun\2()", declarations, count=1, flags=re.M)
+
+
+def assume_call(spec: Source) -> str:
+    """A script evaluating a spec's `assume` on the inputs."""
+    return f"%dw 2.0\n{spec.declarations()}\noutput application/json\n---\nassume"
+
+
 def spec_call(spec: Source, arguments: list[str]) -> str:
     """A script applying a spec's body function to `arguments` (binding names)."""
     return (
-        f"%dw 2.0\n{spec.declarations()}\nvar {SPEC_VALUE} = {spec.body}\noutput application/json\n---\n"
+        f"%dw 2.0\n{_lazy_assume(spec.declarations())}\nvar {SPEC_VALUE} = {spec.body}\noutput application/json\n---\n"
         f"{SPEC_VALUE}({', '.join(arguments)})"
     )
 
