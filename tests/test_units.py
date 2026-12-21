@@ -131,7 +131,7 @@ def test_reads_spec_directives(tmp_path: Path) -> None:
         dwl.InputDirective("payload", "{a: Array<\n  Number>}", "application/csv", {"separator": ";"}),
         dwl.InputDirective("other", "Any", "application/json", {}),
     ]
-    assert source.declarations() == "import * from types::A\n\n\n\nfun f() = 1"
+    assert source.positioned() == "%dw 2.0\nimport * from types::A\n\n\n\n\nfun f() = 1\n"  # same line numbers
     assert source.body == "\n(x) -> {}\n"
 
 

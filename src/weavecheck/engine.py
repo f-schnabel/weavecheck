@@ -5,6 +5,7 @@ import contextlib
 import json
 import os
 import queue
+import re
 import shutil
 import subprocess
 import tempfile
@@ -41,13 +42,27 @@ class Result:
 
     def describe(self) -> str:
         if not self.ok:
-            lines = [line.rstrip() for line in self.error.splitlines() if line.strip()][:6]
-            return f"{self.status}: " + "\n".join(lines)
+            return f"{self.status}: {_shortened(self.error)}"
         text = self.data.decode("utf-8", errors="replace")
         if self.mime == "application/json":
             with contextlib.suppress(ValueError):
                 text = to_json(read_json(text))  # compact, numbers exact
         return f"{self.mime}: {text if len(text) <= 400 else text[:397] + '...'}"
+
+
+SNIPPET = re.compile(r"^\d+\| ")
+
+
+def _shortened(error: str) -> str:
+    """An engine error's first lines, then the source line it points at (with its `^^^` marker, if any)."""
+    lines = [line.rstrip() for line in error.splitlines()]
+    at = next((i for i, line in enumerate(lines) if SNIPPET.match(line)), len(lines))
+    head = [line for line in lines[:at] if line.strip()]
+    shown = head[:6] + (["..."] if len(head) > 6 else [])
+    if at < len(lines):
+        marker = lines[at + 1 : at + 2]
+        shown += [lines[at], *(m for m in marker if m.strip().startswith("^"))]
+    return "\n".join(shown)
 
 
 class EngineError(RuntimeError):

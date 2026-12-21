@@ -147,3 +147,16 @@ def test_assume_false_for_every_input(runner: Runner, tmp_path: Path) -> None:
     spec.write_text("%dw 2.0\ninput n: Number application/json\nvar assume = false\n---\n() -> {small: n < 10}\n")
     [outcome] = check(spec_target(runner, spec, None), runner, examples=50, seed=0)
     assert outcome.name == "assume holds for some inputs" and not outcome.passed
+
+
+def test_spec_errors_point_at_spec_lines(runner: Runner, tmp_path: Path) -> None:
+    spec = tmp_path / "plus.spec.dwl"
+    spec.write_text(
+        "%dw 2.0\ninput n: Number application/json\noutput application/json\nvar assume =\n  n.x > 1\n"
+        '---\n() -> {\n  "ok": n + "x" == 1\n}\n'
+    )
+    [outcome] = check(spec_target(runner, spec, None), runner, examples=5, seed=0)
+    assert "\n5|   n.x > 1\n" in (outcome.reason or "")
+    spec.write_text(spec.read_text().replace("var assume =\n  n.x > 1\n", ""))
+    [outcome] = check(spec_target(runner, spec, None), runner, examples=5, seed=0)
+    assert '\n6|   "ok": n + "x" == 1\n' in (outcome.reason or "")

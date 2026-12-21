@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 SEPARATOR = re.compile(r"^---[ \t]*$", re.M)
-VERSION = re.compile(r"^[ \t]*%dw[ \t]+[\d.]+[ \t]*$", re.M)
 OUTPUT = re.compile(r"^[ \t]*output[ \t]+[^\n]*$", re.M)
 INPUT = re.compile(
     r"^[ \t]*input[ \t]+(?P<name>\w+)(?:[ \t]*:[ \t]*(?P<type>.*?))?\s+(?P<mime>[a-z]+/[a-z0-9.+-]+)(?P<props>[^\n]*)$",
@@ -52,9 +51,10 @@ class Source:
             for m in INPUT.finditer(self.header)
         ]
 
-    def declarations(self) -> str:
-        """The header without `%dw`, `input` and `output` directives: types, imports, variables and functions."""
-        return OUTPUT.sub("", INPUT.sub("", VERSION.sub("", self.header))).strip()
+    def positioned(self) -> str:
+        """The header without `input` and `output` directives, blanked so later lines keep their numbers: generated
+        scripts start with it, so engine errors point at the spec's own lines."""
+        return OUTPUT.sub(_blank, INPUT.sub(_blank, self.header))
 
     def assumes(self) -> bool:
         """Whether the header declares `var assume`: a condition on the inputs, false for inputs to skip."""
@@ -266,10 +266,18 @@ def spec_introspection(spec: Source) -> str:
     aliases = "\n".join(f"type WeavecheckIn_{i.name} = {i.type}" for i in inputs)
     described = ", ".join(f'"{i.name}": weavecheckDescribe(WeavecheckIn_{i.name}, [])' for i in inputs)
     return (
-        f"%dw 2.0\nimport dw::core::Types\n{_lazy_assume(spec.declarations())}\n{aliases}\n{DESCRIBE}\n"
-        f"var {SPEC_VALUE} = {spec.body}\noutput application/json\n---\n"
+        f"{_spec_header(spec)}\nimport dw::core::Types\n{aliases}\n{DESCRIBE}\noutput application/json\n---\n"
         f"{{inputs: {{{described}}}, signature: weavecheckSignature({SPEC_VALUE})}}"
     )
+
+
+def _blank(match: re.Match[str]) -> str:
+    return "\n" * match[0].count("\n")
+
+
+def _spec_header(spec: Source) -> str:
+    """The spec's header, `assume` lazy, and its body as `weavecheckSpec` on the `---` line: same line numbers."""
+    return f"{_lazy_assume(spec.positioned())}var {SPEC_VALUE} ={spec.body}"
 
 
 def _lazy_assume(declarations: str) -> str:
@@ -279,15 +287,12 @@ def _lazy_assume(declarations: str) -> str:
 
 def assume_call(spec: Source) -> str:
     """A script evaluating a spec's `assume` on the inputs."""
-    return f"%dw 2.0\n{spec.declarations()}\noutput application/json\n---\nassume"
+    return f"{spec.positioned()}output application/json\n---\nassume"
 
 
 def spec_call(spec: Source, arguments: list[str]) -> str:
     """A script applying a spec's body function to `arguments` (binding names)."""
-    return (
-        f"%dw 2.0\n{_lazy_assume(spec.declarations())}\nvar {SPEC_VALUE} = {spec.body}\noutput application/json\n---\n"
-        f"{SPEC_VALUE}({', '.join(arguments)})"
-    )
+    return f"{_spec_header(spec)}\noutput application/json\n---\n{SPEC_VALUE}({', '.join(arguments)})"
 
 
 def declared_introspection(module: str, signature: Signature, imports: list[str]) -> str:
