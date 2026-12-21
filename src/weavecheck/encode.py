@@ -1,8 +1,11 @@
 """Writing generated values: as the engine reads them and as people read them, per input format."""
 
+import base64
 import csv
 import io
+import re
 from decimal import Decimal
+from urllib.parse import urlencode
 from xml.sax.saxutils import escape, quoteattr
 
 from weavecheck.formats import Format
@@ -10,11 +13,31 @@ from weavecheck.types import Arr, Obj, Type
 from weavecheck.values import Element, QName, Tagged, Value, occurrences, to_json
 
 
-def encode(value: Value, type_: Type, fmt: Format) -> bytes:
-    """`value` as `fmt` text, for the engine and for people."""
+def encode(value: Value, type_: Type, fmt: Format, properties: tuple[tuple[str, str], ...] = ()) -> bytes:
+    """The input bytes sent to the engine and saved for reproduction."""
     match fmt:
-        case Format.JSON:
+        case Format.JSON | Format.JAVA:  # the worker converts Java inputs to native objects
             return to_json(value).encode()
+        case Format.TEXT:
+            assert isinstance(value, str)
+            return value.encode()
+        case Format.BINARY:
+            assert isinstance(value, Tagged) and value.kind == "Binary"
+            return base64.b64decode(value.text)
+        case Format.YAML:
+            # YAML flow style. Escape additional YAML control characters and line breaks inside strings.
+            flow = re.sub(r"[\x7f-\x9f\u2028\u2029\ufeff\ufffe\uffff]", lambda m: f"\\u{ord(m[0]):04x}", to_json(value))
+            return f"---\n{flow}\n".encode()
+        case Format.NDJSON:
+            assert isinstance(value, list)
+            return b"".join(to_json(item).encode() + b"\n" for item in value)
+        case Format.FORM:
+            assert isinstance(value, dict)
+            pairs = [(k, _scalar_text(v)) for k, found in value.items() for v in occurrences(found)]
+            return urlencode(pairs).encode()
+        case Format.MULTIPART:
+            assert isinstance(value, dict)
+            return _multipart(value, dict(properties).get("boundary", "weavecheck"))
         case Format.DW:
             return dw_literal(value).encode()
         case Format.XML:
@@ -31,6 +54,39 @@ def encode(value: Value, type_: Type, fmt: Format) -> bytes:
                 assert isinstance(row, dict)
                 writer.writerow([_scalar_text(row.get(column)) for column in columns])
             return out.getvalue().encode()
+
+
+def _multipart(value: dict[str, Value], boundary: str) -> bytes:
+    """Accept named fields or DataWeave's {parts: {name: {content: ...}}} representation."""
+    wrapped = value.keys() == {"parts"}
+    fields = value["parts"] if wrapped else value
+    assert isinstance(fields, dict)
+    delimiter = b"--" + boundary.encode()
+    out = bytearray()
+    for name, found in fields.items():
+        for item in occurrences(found):
+            if wrapped:
+                assert isinstance(item, dict)
+                item = item["content"]
+            out.extend(delimiter + b"\r\n")
+            out.extend(f'Content-Disposition: form-data; name="{name}"\r\n'.encode())
+            if isinstance(item, Tagged) and item.kind == "Binary":
+                mime, body = "application/octet-stream", base64.b64decode(item.text)
+            elif isinstance(item, str):
+                mime, body = "text/plain; charset=UTF-8", item.encode()
+            else:
+                mime, body = "application/json", to_json(item).encode()
+            out.extend(f"Content-Type: {mime}\r\n".encode())
+            # Keep boundary-like lines and raw control bytes out of the envelope and failure reports.
+            if (
+                delimiter in body
+                or mime == "application/octet-stream"
+                or re.search(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]", body)
+            ):
+                out.extend(b"Content-Transfer-Encoding: base64\r\n")
+                body = base64.b64encode(body)
+            out.extend(b"\r\n" + body + b"\r\n")
+    return bytes(out) + delimiter + b"--\r\n"
 
 
 def dw_literal(value: Value) -> str:

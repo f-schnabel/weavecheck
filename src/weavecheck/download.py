@@ -18,7 +18,9 @@ REPOS = (
     "https://repo.maven.apache.org/maven2",
     "https://repository.mulesoft.org/nexus/content/repositories/releases",
 )
-ROOTS = ("org.mule.weave:runtime", "org.mule.weave:core-modules", "org.mule.weave:java-module")
+ROOTS = tuple(
+    f"org.mule.weave:{name}" for name in ("runtime", "core-modules", "java-module", "yaml-module", "ndjson-module")
+)
 EXTRA = ("com.fasterxml.jackson.core:jackson-databind:2.18.2",)  # used by the worker
 NS = re.compile(r"\{.*?\}")
 
@@ -36,7 +38,9 @@ def cache_dir() -> Path:
 def ensure(version: str = DW_VERSION) -> Path:
     """The cached jar folder for a DataWeave version, downloading it first if needed."""
     folder = cache_dir() / f"dw-{version}"
-    if (folder / ".complete").exists():
+    marker = folder / ".complete"
+    roots = [f"{root}:{version}" for root in ROOTS] + list(EXTRA)
+    if marker.is_file() and marker.read_text() == "\n".join(roots):
         return folder
     print(f"downloading DataWeave {version} jars into {folder} (once)", file=sys.stderr)
     folder.mkdir(parents=True, exist_ok=True)
@@ -48,8 +52,8 @@ def ensure(version: str = DW_VERSION) -> Path:
             target.with_suffix(".part").replace(target)
 
     with ThreadPoolExecutor(8) as pool:
-        list(pool.map(save, resolve([f"{root}:{version}" for root in ROOTS] + list(EXTRA))))
-    (folder / ".complete").write_text(version)
+        list(pool.map(save, resolve(roots)))
+    marker.write_text("\n".join(roots))
     return folder
 
 

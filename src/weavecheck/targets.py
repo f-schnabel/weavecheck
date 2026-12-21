@@ -17,7 +17,7 @@ from hypothesis import strategies as st
 from weavecheck import dwl
 from weavecheck.encode import encode
 from weavecheck.engine import Engine, Input, Result
-from weavecheck.formats import Format, UnsupportedType, strategy, validate
+from weavecheck.formats import Format, UnsupportedType, input_type, strategy, validate
 from weavecheck.types import Opaque, Prim, Type, from_description, mismatch, show
 from weavecheck.values import Value, read_json, to_json
 
@@ -85,7 +85,10 @@ class Target:
 
     def shown(self, values: Values) -> list[Input]:
         """The inputs as people read them."""
-        return [Input(g.name, g.format, encode(values[g.name], g.type, g.format), g.properties) for g in self.generated]
+        return [
+            Input(g.name, g.format, encode(values[g.name], g.type, g.format, g.properties), g.properties)
+            for g in self.generated
+        ]
 
     def output(self, runner: Runner, values: Values) -> Result | None:
         """The output a counterexample's report shows, if any."""
@@ -239,7 +242,12 @@ def spec_target(runner: Runner, path: Path, against: Path | None) -> SpecTarget:
         type_ = from_description(info["inputs"][directive.name])
         try:
             fmt = Format(directive.mime)
+            type_ = input_type(type_, fmt)
             validate(type_, fmt)
+            if fmt is Format.MULTIPART and "boundary" in directive.properties:
+                boundary = directive.properties["boundary"]
+                if not boundary or len(boundary) > 70 or not boundary.isascii() or not boundary.isprintable():
+                    raise UnsupportedType("multipart boundary must be 1-70 printable ASCII characters")
         except (UnsupportedType, ValueError) as error:
             raise SpecError(f"{path}: input {directive.name}: {error}") from error
         generated.append(Generated(directive.name, fmt, type_, tuple(directive.properties.items())))

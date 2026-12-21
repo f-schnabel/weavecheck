@@ -79,8 +79,8 @@ Exit code: 0 all checks hold, 1 a check failed, 2 spec or engine error.
 Put `x.spec.dwl` next to the script `x.dwl` it tests. In the example above, weavecheck passes the generated
 `payload` to `transform.dwl`, checks its output against `OrderRows`, then passes that output to the spec as `rows`.
 
-- `input` directives: the inputs to generate, their types and MIME types (`application/json`, `application/xml`,
-  `application/csv`, `application/dw`; reader properties after the MIME type).
+- Each `input` directive declares a name, type and [input format](#input-formats). Put reader properties after
+  the MIME type.
 - No `output` directive needed: weavecheck ignores one.
 - Body: a function returning an object of named checks; each must be `true`. Parameters count by position, names are
   free: the script's output, then (optional) the `--against` script's output, e.g. `(x, old) -> {same: x == old}`.
@@ -95,6 +95,44 @@ Put `x.spec.dwl` next to the script `x.dwl` it tests. In the example above, weav
 
 The engine reads the types (`dw::core::Types`), so specs use full DataWeave type syntax and import types from your
 modules. A script cannot export its types; put shared ones in a module that both import.
+
+### Input formats
+
+Use `uv run weavecheck` from this checkout for the new formats. The PyPI 0.1.0 release supports the first four.
+
+| MIME type | Generated input |
+|---|---|
+| `application/json` | JSON values |
+| `application/xml` | An object with one root element |
+| `application/csv` | An array of objects with named scalar columns |
+| `application/dw` | DataWeave values, including dates, ranges and attributes |
+| `application/java` | Native Java maps, lists, strings, numbers, booleans and nulls, saved as JSON |
+| `text/plain` | A UTF-8 string |
+| `application/octet-stream` | Raw `Binary` bytes, displayed as base64 and saved as `.bin` |
+| `application/x-www-form-urlencoded` | An object with scalar fields. Use `tag*: String` for repeated keys. The reader returns strings. |
+| `multipart/form-data` | An object with named parts. Strings become text, binary values become octet streams, other values become JSON. |
+| `application/yaml` | A flow-style YAML document |
+| `application/x-ndjson` | An `Array<T>` with one JSON value per line |
+
+Aliases include `text/xml`, `text/csv`, `application/x-csv`, `text/json`, `application/x-json`, `application/*+json`,
+`application/*+xml`, `text/yaml`, `text/x-yaml`, `application/x-yaml` and `application/ndjson`.
+Java and YAML inputs require unique keys. Java inputs use JSON-compatible values, with dates and binary data
+represented as strings. With `--dw-lib`, include the DataWeave YAML and NDJSON modules to use those readers.
+The automatic download includes both.
+
+For multipart requests, declare the fields by name. DataWeave exposes each part's headers and content under `parts`.
+
+```dataweave
+%dw 2.0
+input payload: {note: String, file: Binary} multipart/form-data
+---
+() -> {
+    "text field": payload.parts.note.content is String,
+    "file upload": payload.parts.file.content is Binary
+}
+```
+
+You can also declare the full shape, e.g. `{parts: {file: {content: Binary}}}`. The encoder supplies the headers.
 
 ## Modules without specs
 
@@ -198,7 +236,7 @@ Run weavecheck only on code you trust. Specs, scripts and modules can call Java 
 
 ## Next
 
-- Inputs typed from RAML/OAS/JSON Schema/XSD; more formats (YAML, flat files, Excel).
+- Inputs typed from RAML/OAS/JSON Schema/XSD; more formats (flat files, Excel).
 - Arguments for function-typed parameters.
 - Compare outputs across DataWeave versions; Mule flows via MUnit.
 

@@ -5,7 +5,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from weavecheck.encode import dw_literal, encode
-from weavecheck.formats import Format, UnsupportedType, strategy, validate
+from weavecheck.formats import EXTENSIONS, Format, UnsupportedType, strategy, validate
 from weavecheck.limits import Limits
 from weavecheck.types import Arr, Field, Lit, Obj, Opaque, Prim, Ref, Type, Union, from_description, mismatch
 from weavecheck.values import Element, QName, Repeated, Tagged, Value, read_json, to_json
@@ -44,6 +44,39 @@ def test_csv_writes_header_and_empty_nulls() -> None:
     assert encode([{"a": 1, "b": None}, {"a": 2, "b": "x,y"}], type_, Format.CSV) == b'a,b\n1,\n2,"x,y"\n'
 
 
+def test_aliases_and_save_extensions() -> None:
+    assert set(EXTENSIONS) == set(Format)
+    assert Format("text/csv") is Format.CSV
+    assert Format("text/xml") is Format.XML
+    assert Format("application/atom+xml") is Format.XML
+    assert Format("application/problem+json") is Format.JSON
+    assert Format("text/json") is Format.JSON
+    assert Format("application/x-yaml") is Format.YAML
+    assert Format("application/ndjson") is Format.NDJSON
+    with pytest.raises(ValueError, match="not a valid Format"):
+        Format("application/unknown")
+
+
+def test_plain_and_binary_keep_original_bytes() -> None:
+    assert encode("é\n\x00", S, Format.TEXT) == b"\xc3\xa9\n\x00"
+    assert encode(Tagged("Binary", "AP8="), Prim("Binary"), Format.BINARY) == b"\x00\xff"
+
+
+def test_form_preserves_repeated_keys_and_escapes_delimiters() -> None:
+    form: Value = {"a & b": Repeated(["+%=", "é"]), "empty": ""}
+    assert encode(form, Obj(()), Format.FORM) == b"a+%26+b=%2B%25%3D&a+%26+b=%C3%A9&empty="
+
+
+def test_ndjson_is_one_json_value_per_line() -> None:
+    assert encode([], Arr(S), Format.NDJSON) == b""
+    assert encode(["a\nb", ""], Arr(S), Format.NDJSON) == b'"a\\nb"\n""\n'
+
+
+def test_yaml_flow_preserves_control_characters_and_precision() -> None:
+    data: Value = {"a": "x\u0085\u2028\u2029", "b": Decimal("1.234567890123456789")}
+    assert encode(data, Obj(()), Format.YAML) == b'---\n{"a": "x\\u0085\\u2028\\u2029", "b": 1.234567890123456789}\n'
+
+
 def test_dw_literals_keep_dates_and_escape_interpolation() -> None:
     value: Value = {
         "a $b": [Tagged("Date", "2020-01-01"), "$(x)", 1.5e-7, None, Decimal("1E+400"), Tagged("Range", (1, 3))]
@@ -58,6 +91,14 @@ def test_dw_literals_keep_dates_and_escape_interpolation() -> None:
         (Obj((Field("r", Arr(Arr(N))),)), Format.XML),
         (Arr(Obj((Field("a", Arr(N)),))), Format.CSV),
         (Obj((Field("f", Opaque("Function")),)), Format.JSON),
+        (N, Format.TEXT),
+        (S, Format.BINARY),
+        (Obj(()), Format.NDJSON),
+        (Obj((Field("k", Arr(S)),)), Format.FORM),
+        (Obj((Field("k", S, repeated=True),)), Format.JAVA),
+        (Obj((Field("k", S, repeated=True),)), Format.YAML),
+        (Obj((Field("bad\nname", S),)), Format.MULTIPART),
+        (Obj((Field("parts", S),)), Format.MULTIPART),
     ],
 )
 def test_rejects_unrepresentable_types(type_: Type, fmt: Format) -> None:

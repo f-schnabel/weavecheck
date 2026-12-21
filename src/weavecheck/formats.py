@@ -8,11 +8,13 @@ offsets, absent optional fields. Hypothesis shrinks failures towards the simples
 import base64
 import decimal
 import math
+import re
 import unicodedata
 from datetime import UTC, date, time, timedelta, timezone
 from decimal import Decimal
 from enum import StrEnum
 from fractions import Fraction
+from typing import override
 
 from hypothesis import strategies as st
 
@@ -26,15 +28,71 @@ class Format(StrEnum):
     XML = "application/xml"
     CSV = "application/csv"
     DW = "application/dw"  # DataWeave values: function arguments, with real dates, attributes, ranges...
+    JAVA = "application/java"
+    TEXT = "text/plain"
+    BINARY = "application/octet-stream"
+    FORM = "application/x-www-form-urlencoded"
+    MULTIPART = "multipart/form-data"
+    YAML = "application/yaml"
+    NDJSON = "application/x-ndjson"
+
+    @classmethod
+    @override
+    def _missing_(cls, value: object) -> Format | None:
+        if not isinstance(value, str):
+            return None
+        if value.startswith("application/") and value.endswith(("+json", "+xml")):
+            return cls.JSON if value.endswith("+json") else cls.XML
+        return ALIASES.get(value)
 
 
-EXTENSIONS = {Format.JSON: "json", Format.XML: "xml", Format.CSV: "csv", Format.DW: "dwl"}
+ALIASES = {
+    "text/json": Format.JSON,
+    "application/x-json": Format.JSON,
+    "text/xml": Format.XML,
+    "text/csv": Format.CSV,
+    "application/x-csv": Format.CSV,
+    "text/yaml": Format.YAML,
+    "text/x-yaml": Format.YAML,
+    "application/x-yaml": Format.YAML,
+    "application/ndjson": Format.NDJSON,
+}
+EXTENSIONS = {
+    Format.JSON: "json",
+    Format.XML: "xml",
+    Format.CSV: "csv",
+    Format.DW: "dwl",
+    Format.JAVA: "json",
+    Format.TEXT: "txt",
+    Format.BINARY: "bin",
+    Format.FORM: "urlencoded",
+    Format.MULTIPART: "multipart",
+    Format.YAML: "yaml",
+    Format.NDJSON: "ndjson",
+}
 MAX_DEPTH = 3  # recursive types: below this depth, arrays are empty and optional fields absent
 TEXT_ONLY = ("Range",)  # tagged kinds that only DataWeave values carry
 
 
 class UnsupportedType(ValueError):
     pass
+
+
+def input_type(type_: Type, fmt: Format) -> Type:
+    """Choose values the reader can consume when an input has no declared shape."""
+    if type_ == Prim("Any"):
+        if fmt is Format.TEXT:
+            return Prim("String")
+        if fmt is Format.BINARY:
+            return Prim("Binary")
+        if fmt is Format.NDJSON:
+            return Arr(type_)
+    if type_ in (Prim("Any"), Prim("Object")):
+        if fmt is Format.FORM:
+            return Obj((), Field("_", Prim("String"), optional=True))
+        if fmt is Format.MULTIPART:
+            return Obj((Field("text", Prim("String")), Field("file", Prim("Binary"), optional=True)))
+    return type_
 
 
 def validate(type_: Type, fmt: Format) -> None:
@@ -44,6 +102,24 @@ def validate(type_: Type, fmt: Format) -> None:
     needs_dw = (t.name for t in walk(type_) if isinstance(t, Prim) and t.name in TEXT_ONLY)
     if fmt is not Format.DW and (kind := next(needs_dw, None)):
         raise UnsupportedType(f"{fmt} cannot carry {kind} values; use application/dw")
+    if fmt is Format.TEXT and not _string(type_):
+        raise UnsupportedType("text/plain input needs String")
+    if fmt is Format.BINARY and type_ != Prim("Binary"):
+        raise UnsupportedType("application/octet-stream input needs Binary")
+    if fmt is Format.NDJSON and not isinstance(type_, Arr):
+        raise UnsupportedType("NDJSON input needs Array<T>, one item per line")
+    if fmt in (Format.JAVA, Format.YAML) and any(
+        f.repeated for t in walk(type_) if isinstance(t, Obj) for f in t.fields
+    ):
+        raise UnsupportedType(f"{fmt} cannot represent repeated keys")
+    if fmt is Format.FORM and (
+        not isinstance(type_, Obj)
+        or any(not _scalar(f.type) for f in type_.fields)
+        or (type_.rest is not None and not _scalar(type_.rest.type))
+    ):
+        raise UnsupportedType("URL-encoded input needs an object with scalar fields")
+    if fmt is Format.MULTIPART:
+        _multipart_fields(type_)
     if fmt is Format.XML:
         if not (isinstance(type_, Obj) and len(type_.fields) == 1 and not type_.fields[0].optional and not type_.rest):
             raise UnsupportedType(f"XML input needs one root element, as `{{root: ...}}`, not {show(type_)}")
@@ -58,6 +134,37 @@ def validate(type_: Type, fmt: Format) -> None:
         for f in type_.item.fields:
             if not _scalar(f.type) or f.repeated:
                 raise UnsupportedType(f"CSV column {f.key!r} must be scalar, not {show(f.type)}")
+
+
+def _string(type_: Type) -> bool:
+    if isinstance(type_, Union):
+        return all(_string(t) for t in type_.options)
+    return (isinstance(type_, Prim) and type_.name == "String") or (
+        isinstance(type_, Lit) and isinstance(type_.value, str)
+    )
+
+
+def _multipart_fields(type_: Type) -> None:
+    if not isinstance(type_, Obj) or type_.rest:
+        raise UnsupportedType("multipart input needs an object with named parts")
+    if any(f.key == "parts" for f in type_.fields):
+        if len(type_.fields) != 1:
+            raise UnsupportedType("multipart input cannot mix the parts wrapper and named fields")
+        parts = type_.fields[0]
+        if parts.optional or parts.repeated or not isinstance(parts.type, Obj) or parts.type.rest:
+            raise UnsupportedType("multipart parts must be an object with named parts")
+        for field in parts.type.fields:
+            match field.type:
+                case Obj((Field("content", _, False, False),), None):
+                    pass
+                case _:
+                    raise UnsupportedType(
+                        "multipart parts need a content field, e.g. {parts: {file: {content: Binary}}}"
+                    )
+        type_ = parts.type
+    for field in type_.fields:
+        if not re.fullmatch(r"[ -~]+", field.key) or '"' in field.key or "\\" in field.key:
+            raise UnsupportedType(f"invalid multipart field name {field.key!r}")
 
 
 def _check_xml(type_: Type) -> None:

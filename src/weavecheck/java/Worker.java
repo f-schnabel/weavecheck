@@ -1,3 +1,4 @@
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -27,6 +28,8 @@ import org.mule.weave.v2.runtime.ScriptingBindings;
  */
 public final class Worker {
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JAVA_INPUT = new ObjectMapper()
+            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
     private static final DataWeaveScriptingEngine ENGINE = new DataWeaveScriptingEngine();
     private static final Map<String, DataWeaveScript> COMPILED = new LinkedHashMap<>(64, 0.75f, true) {
         @Override
@@ -60,8 +63,11 @@ public final class Worker {
             Map<String, Object> properties = new HashMap<>();
             input.path("properties").fields().forEachRemaining(e -> properties.put(e.getKey(), e.getValue().asText()));
             String name = input.get("name").asText();
-            bindings.addBinding(
-                    name, Base64.getDecoder().decode(input.get("data").asText()), input.get("mime").asText(), properties);
+            String mime = input.get("mime").asText();
+            byte[] data = Base64.getDecoder().decode(input.get("data").asText());
+            // The Java reader expects maps, lists and scalars. A byte[] is itself a Java value.
+            Object value = mime.equals("application/java") ? JAVA_INPUT.readValue(data, Object.class) : data;
+            bindings.addBinding(name, value, mime, properties);
             names.add(name);
         }
         String script = request.get("script").asText();

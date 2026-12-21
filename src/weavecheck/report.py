@@ -1,6 +1,7 @@
 """Reporting outcomes: on the console, as saved counterexamples, and as JUnit XML for CI systems (a test suite per
 target, a test case per check)."""
 
+import base64
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,7 +17,12 @@ def details(outcome: Outcome) -> list[str]:
     lines = (outcome.reason or "").splitlines() + (["minimal input:"] if outcome.inputs else [])
     for item in outcome.inputs:
         lines.append(f"  {item.name} ({item.mime}):")
-        lines += [f"    {line}" for line in item.data.decode(errors="replace").splitlines() or [""]]
+        if item.mime == Format.BINARY:
+            lines.append(f"    base64: {base64.b64encode(item.data).decode()}")
+        elif item.mime == Format.TEXT:
+            lines.append(f"    {json.dumps(item.data.decode(), ensure_ascii=False)}")
+        else:
+            lines += [f"    {line}" for line in item.data.decode(errors="replace").splitlines() or [""]]
     if outcome.output is not None and outcome.output.ok:
         lines.append(f"output: {outcome.output.describe()}")
     return lines

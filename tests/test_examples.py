@@ -1,15 +1,16 @@
 """End-to-end runs of the bundled examples; DataWeave jars from `WEAVECHECK_DW_LIB` or downloaded."""
 
 from collections.abc import Iterator
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
-from weavecheck import dwl
+from weavecheck import dwl, report
 from weavecheck.check import check
 from weavecheck.engine import Engine, find_lib
-from weavecheck.targets import FunctionTarget, Runner, function_targets, spec_target
-from weavecheck.values import Tagged
+from weavecheck.targets import FunctionTarget, Runner, Values, function_targets, spec_target
+from weavecheck.values import Repeated, Tagged
 
 EXAMPLES = Path(__file__).parents[1] / "examples"
 
@@ -41,6 +42,84 @@ def test_finds_single_element_and_empty_xml_bugs(runner: Runner) -> None:
 
 def test_fixed_script_holds(runner: Runner) -> None:
     assert failures(runner, "orders-xml/fixed.spec.dwl") == {}
+
+
+def test_native_readers(runner: Runner, tmp_path: Path) -> None:
+    path = tmp_path / "readers.spec.dwl"
+    path.write_text(r"""%dw 2.0
+input obj: {items: Array<Number>, enabled: Boolean, nil: Null} application/java
+input note: String text/plain
+input data: Binary application/octet-stream
+input form: {q: String, tag*: String} application/x-www-form-urlencoded
+input upload: {parts: {file: {content: Binary}, note: {content: String}}} multipart/form-data boundary="wc"
+input doc: {id: String, active: Boolean} application/x-yaml
+input records: Array<{id: String}> application/ndjson
+input csvRows: Array<{name: String}> text/csv
+input xmlDoc: {root: String} text/xml
+---
+() -> {
+    "native Java": obj.^class == "java.util.LinkedHashMap" and obj.items[0] == 1.234567890123456789
+        and obj.enabled and obj.nil == null,
+    "plain": note == "é\r\n--wc\r\n",
+    "binary": data is Binary and (data as String {base: "64"}) == "AP8=",
+    "form": form.q == "x & é=+" and form.*tag == ["one", "two"],
+    "upload": upload.parts.file.content is Binary and upload.parts.file.content == data
+        and upload.parts.note.content == note,
+    "yaml": doc.id == "001" and doc.active,
+    "ndjson": records == [{id: "a\nb"}, {id: "2"}],
+    "aliases": csvRows[0].name == "a,b" and xmlDoc.root == "<"
+}
+""")
+    target = spec_target(runner, path, None)
+    binary = Tagged("Binary", "AP8=")
+    note = "é\r\n--wc\r\n"
+    values: Values = {
+        "obj": {"items": [Decimal("1.234567890123456789")], "enabled": True, "nil": None},
+        "note": note,
+        "data": binary,
+        "form": {"q": "x & é=+", "tag": Repeated(["one", "two"])},
+        "upload": {"parts": {"file": {"content": binary}, "note": {"content": note}}},
+        "doc": {"id": "001", "active": True},
+        "records": [{"id": "a\nb"}, {"id": "2"}],
+        "csvRows": [{"name": "a,b"}],
+        "xmlDoc": {"root": "<"},
+    }
+    checks = target.checks(runner, values)
+    assert checks and len(checks) == 8 and not any(checks.values()), checks
+
+
+def test_untyped_input_defaults_and_multipart_shorthand(runner: Runner, tmp_path: Path) -> None:
+    path = tmp_path / "formats.spec.dwl"
+    path.write_text("""%dw 2.0
+input text text/plain
+input data application/octet-stream
+input form application/x-www-form-urlencoded
+input upload: {note: String, photo: Binary, order: {id: Number}} multipart/form-data
+input rows application/x-ndjson
+input doc: {amount: Number, name: String} application/yaml
+---
+() -> {
+    "text": text is String,
+    "binary": data is Binary,
+    "form": form is Object,
+    "multipart": upload.parts.note.content is String and upload.parts.photo.content is Binary
+        and upload.parts.order.content.id is Number,
+    "ndjson": rows is Array,
+    "yaml": doc.amount is Number and doc.name is String
+}
+""")
+    outcomes = check(spec_target(runner, path, None), runner, examples=25, seed=0)
+    assert len(outcomes) == 6 and all(o.passed for o in outcomes), outcomes
+
+
+def test_binary_counterexample_is_saved_verbatim(runner: Runner, tmp_path: Path) -> None:
+    path = tmp_path / "bytes.spec.dwl"
+    path.write_text("%dw 2.0\ninput data: Binary application/octet-stream\n---\n() -> {empty: sizeOf(data) == 0}")
+    [failed] = check(spec_target(runner, path, None), runner, examples=30, seed=0)
+    assert failed.name == "empty" and not failed.passed
+    assert "base64:" in "\n".join(report.details(failed))
+    report.save(failed, tmp_path)
+    assert (tmp_path / "empty/data.bin").read_bytes() == failed.inputs[0].data != b""
 
 
 def test_against_binds_old_output(runner: Runner) -> None:
