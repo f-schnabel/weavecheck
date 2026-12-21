@@ -103,6 +103,33 @@ it runs and returns its declared type. Type parameters get their upper bound (`T
 value; so do untyped parameters. Each overload is a target of its own (dispatch picks it by the arguments' types).
 Functions with function-typed parameters are skipped with a note.
 
+### Expected errors
+
+Automatic module checks report any uncaught error as a failure, including a deliberate `fail()`. If certain inputs
+are outside the function's contract, restrict them with [type metadata](#restricting-values) or a spec's `var assume`.
+
+If rejection is part of the contract, test it explicitly. Suppose `Orders.dwl` defines
+`quantity(n: Number)` to return `n` for nonnegative numbers and call `fail("negative quantity")` otherwise.
+Use [`try`](https://docs.mulesoft.com/dataweave/latest/dw-runtime-functions-try) to check both outcomes in
+`Orders.spec.dwl`. Run `uvx weavecheck Orders.spec.dwl`.
+
+```dataweave
+%dw 2.0
+import try from dw::Runtime
+import quantity from Orders
+input n: Number application/json
+var attempt = try(() -> quantity(n))
+---
+() -> {
+    "quantity": if (attempt.success)
+        n >= 0 and attempt.result == n
+    else
+        n < 0 and attempt.error.kind == "UserException" and attempt.error.message == "negative quantity"
+}
+```
+
+Call the function inside the spec. If a paired script throws, weavecheck reports the error before the spec body runs.
+
 ## What gets generated
 
 | Type | Values |
@@ -151,10 +178,19 @@ fun share(amount: Cents, people: Number {minimum: 1, maximum: 50}): Cents = floo
 - DataWeave ignores this metadata in calls and dispatch, but `5 is Cents` is `false` (`is` compares metadata).
 - Other metadata (`format`, `class`...) is ignored. Intersections apply both sides' keywords.
 
+## Side effects and reproducibility
+
+Use deterministic scripts, functions and specs. weavecheck runs many inputs while searching and shrinking, and
+caches results for identical scripts and inputs. A file write or API call can happen many times, while a cached
+result can hide changes to external state.
+
+- `read()` parses a string or binary value. `write()` returns serialized data. Neither requires file access.
+- Prefer fixed fixtures over live `readUrl()` calls. Pass timestamps and IDs as inputs instead of calling
+  `now()` or `uuid()` inside the function under test.
+
 ## Security
 
-Specs, scripts and modules run with the engine's full power: DataWeave can call Java and read files. Run weavecheck
-only on code you trust.
+Run weavecheck only on code you trust. Specs, scripts and modules can call Java and read files.
 
 ## Tests
 
