@@ -135,8 +135,9 @@ class Engine:
     @staticmethod
     def _pump(process: subprocess.Popen[str], lines: queue.Queue[str | None]) -> None:
         assert process.stdout is not None
-        for line in process.stdout:
-            lines.put(line)
+        with process.stdout:  # closed at the end: the worker exited or was killed
+            for line in process.stdout:
+                lines.put(line)
         lines.put(None)
 
     def _read(self, timeout: float) -> str | None:
@@ -149,6 +150,9 @@ class Engine:
         if self.process is not None:
             self.process.kill()
             self.process.wait()
+            if self.process.stdin is not None:
+                with contextlib.suppress(OSError):  # unsent input: the pipe is broken
+                    self.process.stdin.close()
             self.process = None
         if self.tmp is not None:  # spill files of killed (timed out) evaluations stay otherwise: GBs for huge outputs
             shutil.rmtree(self.tmp, ignore_errors=True)

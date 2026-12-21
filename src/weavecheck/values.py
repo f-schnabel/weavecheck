@@ -5,7 +5,7 @@ import json
 import sys
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 type Value = bool | int | float | Decimal | str | Tagged | Element | Repeated | list[Value] | dict[str, Value] | None
 
@@ -32,9 +32,7 @@ class Element(dict[str, Value]):
 
     @property
     def attributes(self) -> dict[str, Value]:
-        found = self["attributes"]
-        assert isinstance(found, dict)
-        return found
+        return cast(dict[str, Value], self["attributes"])
 
     @property
     def value(self) -> Value:
@@ -87,7 +85,8 @@ def read_json(text: str | bytes) -> Value:
     def constant(name: str) -> Value:
         raise ValueError(f"{name} is not a JSON number")
 
-    return json.loads(text, parse_float=Decimal, object_pairs_hook=pairs, parse_constant=constant)
+    value: Value = json.loads(text, parse_float=Decimal, object_pairs_hook=pairs, parse_constant=constant)
+    return value
 
 
 def to_json(value: Value, *, tagged: bool = False) -> str:

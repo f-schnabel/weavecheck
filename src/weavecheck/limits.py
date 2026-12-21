@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 from decimal import Decimal
 from fractions import Fraction
-from typing import Any
+from typing import Any, override
 
 from weavecheck.values import Value, is_number
 
@@ -67,6 +67,7 @@ class Limits:
         """Both limits; raises `InvalidLimits` if no value meets them."""
         return Limits.of(self.keywords + other.keywords)
 
+    @override
     def __str__(self) -> str:
         return "{" + ", ".join(f"{k}: {json.dumps(v) if isinstance(v, str) else v}" for k, v in self.keywords) + "}"
 

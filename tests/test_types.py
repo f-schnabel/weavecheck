@@ -1,8 +1,9 @@
 from decimal import Decimal
+from typing import Any
 
 import pytest
 
-from weavecheck.limits import Limits
+from weavecheck.limits import Keywords, Limits
 from weavecheck.types import Arr, Field, Lit, Obj, Opaque, Prim, Type, Union, from_description, mismatch, show
 from weavecheck.values import Value, read_json
 
@@ -85,7 +86,7 @@ def test_mismatch_on_engine_json(text: str, type_: Type, expected: str | None) -
     assert mismatch(read_json(text), type_) == expected
 
 
-def _obj(**fields: str) -> dict:
+def _obj(**fields: str) -> dict[str, Any]:
     keys = [{"key": k.rstrip("_"), "optional": k.endswith("_"), "type": {"kind": t}} for k, t in fields.items()]
     return {"kind": "Object", "fields": keys}
 
@@ -106,7 +107,7 @@ def _obj(**fields: str) -> dict:
         ([{"kind": "Function"}, _obj(a="Number")], "intersection"),
     ],
 )
-def test_intersections(options: list[dict], expected: str) -> None:
+def test_intersections(options: list[dict[str, Any]], expected: str) -> None:
     assert show(from_description({"kind": "Intersection", "options": options})) == expected
 
 
@@ -124,7 +125,7 @@ def test_intersections(options: list[dict], expected: str) -> None:
         (5, (("maximum", 9), ("maximum", 4)), "upper bound"),  # the strictest of an intersection's
     ],
 )
-def test_limits(value: Value, limits: tuple, broken: str | None) -> None:
+def test_limits(value: Value, limits: Keywords, broken: str | None) -> None:
     assert Limits.of(limits).violation(value) == broken
 
 

@@ -5,15 +5,15 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-SEPARATOR = re.compile(r"^---[ \t]*$", re.M)
-OUTPUT = re.compile(r"^[ \t]*output[ \t]+[^\n]*$", re.M)
+SEPARATOR = re.compile(r"^---[ \t]*$", re.MULTILINE)
+OUTPUT = re.compile(r"^[ \t]*output[ \t]+[^\n]*$", re.MULTILINE)
 INPUT = re.compile(
     r"^[ \t]*input[ \t]+(?P<name>\w+)(?:[ \t]*:[ \t]*(?P<type>.*?))?\s+(?P<mime>[a-z]+/[a-z0-9.+-]+)(?P<props>[^\n]*)$",
-    re.M | re.S,
+    re.MULTILINE | re.DOTALL,
 )
 PROPERTY = re.compile(r"""(\w+)\s*=\s*("[^"]*"|'[^']*'|\S+)""")
 ANNOTATIONS = re.compile(r"^(@\w+(\([^)]*\))?\s*)+")
-FUNCTION = re.compile(r"^[ \t]*(?P<private>private[ \t]+)?fun[ \t]+(?P<name>\w+)", re.M)
+FUNCTION = re.compile(r"^[ \t]*(?P<private>private[ \t]+)?fun[ \t]+(?P<name>\w+)", re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -58,24 +58,26 @@ class Source:
 
     def assumes(self) -> bool:
         """Whether the header declares `var assume`: a condition on the inputs, false for inputs to skip."""
-        return re.search(r"^[ \t]*var[ \t]+assume\b", _top_level(self.header), re.M) is not None
+        return re.search(r"^[ \t]*var[ \t]+assume\b", _top_level(self.header), re.MULTILINE) is not None
 
     def functions(self) -> tuple[list[str], list[str]]:
         """Public function names declared once, and those declared more than once (overloads)."""
         top = _top_level(self.header)
-        names = [m["name"] for m in FUNCTION.finditer(top) if not m["private"]]
+        names: list[str] = [m["name"] for m in FUNCTION.finditer(top) if not m["private"]]
         single = [name for name in dict.fromkeys(names) if names.count(name) == 1]
         return single, sorted({name for name in names if names.count(name) > 1})
 
     def imports(self) -> list[str]:
         """Top-level `import` directives: declared types may name types the module imports."""
-        return [m[0].strip() for m in re.finditer(r"^[ \t]*import[ \t][^\n]*", _top_level(self.header), re.M)]
+        return [m[0].strip() for m in re.finditer(r"^[ \t]*import[ \t][^\n]*", _top_level(self.header), re.MULTILINE)]
 
     def signatures(self, function: str) -> list[Signature]:
         """`function`'s declared signatures (several when overloaded), read from the text, type parameters replaced by
         their bounds (or `Any`)."""
         top = _top_level(self.header)
-        found = (_signature(self.header[m.end() :]) for m in re.finditer(rf"^[ \t]*fun[ \t]+{function}\b", top, re.M))
+        found = (
+            _signature(self.header[m.end() :]) for m in re.finditer(rf"^[ \t]*fun[ \t]+{function}\b", top, re.MULTILINE)
+        )
         return [signature for signature in found if signature]
 
 
@@ -222,7 +224,7 @@ def _spec_header(spec: Source) -> str:
 
 def _lazy_assume(declarations: str) -> str:
     """`var assume` as a function: evaluated only when weavecheck asks (not on dummy or rejected inputs)."""
-    return re.sub(r"^([ \t]*)var([ \t]+assume)\b", r"\1fun\2()", declarations, count=1, flags=re.M)
+    return re.sub(r"^([ \t]*)var([ \t]+assume)\b", r"\1fun\2()", declarations, count=1, flags=re.MULTILINE)
 
 
 def assume_call(spec: Source) -> str:

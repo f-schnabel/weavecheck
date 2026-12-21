@@ -68,6 +68,8 @@ def _check_xml(type_: Type) -> None:
             case Obj(fields):
                 if f := next((f for f in fields if f.repeated and isinstance(f.type, Arr)), None):
                     raise UnsupportedType(f"XML cannot repeat an array key: {f.key}")
+            case _:
+                pass
 
 
 def _scalar(type_: Type) -> bool:
@@ -228,7 +230,8 @@ def strategy(type_: Type, fmt: Format, depth: int = 0) -> st.SearchStrategy[Valu
         case Union(options):
             if deep and (finite := [o for o in options if not _recursive(o, frozenset())]):
                 options = tuple(finite)
-            return st.one_of(*(strategy(option, fmt, depth) for option in options))
+            either: st.SearchStrategy[Value] = st.one_of(*(strategy(option, fmt, depth) for option in options))
+            return either
 
 
 def _object(fields: tuple[Field, ...], rest: Field | None, fmt: Format, depth: int) -> st.SearchStrategy[Value]:
@@ -283,8 +286,9 @@ def _any(fmt: Format) -> st.SearchStrategy[Value]:
     scalars = st.none() | st.booleans() | NUMBERS | _text(fmt)
     if fmt is Format.DW:
         scalars |= st.one_of(*(strategy(Prim(kind), fmt) for kind in ("Date", "DateTime", "LocalTime")))
-    return st.recursive(
+    nested: st.SearchStrategy[Value] = st.recursive(
         scalars,
         lambda inner: st.lists(inner, max_size=3) | st.dictionaries(_keys(fmt), inner, max_size=3),
         max_leaves=8,
     )
+    return nested

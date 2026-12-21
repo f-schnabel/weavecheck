@@ -41,8 +41,35 @@ build-backend = "uv_build"
 line-length = 120
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM", "RUF", "ANN"]
-ignore = ["ANN401"]  # `Any` for JSON data
+select = [
+    "E", "F", "I", "B", "UP", "SIM", "RUF", "ANN",  # pycodestyle, Pyflakes, isort, bugbear, pyupgrade, simplify
+    "ARG", "C4", "PIE", "PERF", "RET", "FURB", "ISC", "PGH", "FLY", "RSE", "PTH", "C90",
+    "PLE", "PLW", "PLR0402", "PLR1714",  # Pylint errors, warnings
+]
+extend-select = [  # reliability
+    "BLE001",  # broad exception catches
+    "PT011",  # overly broad pytest.raises
+    "PT012",  # several statements under pytest.raises
+    "PT014",  # duplicate parametrized cases
+    "S102",  # exec()
+    "S307",  # eval()
+    "S602",  # subprocess shell=True
+    "TID252",  # parent-relative imports
+    "DTZ",  # naive datetimes
+]
+ignore = [
+    "ANN401",  # `Any` for JSON data
+    "PLW2901",  # rebinding the loop variable to its normalized form is intended
+]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 20  # `match` dispatchers over the type and value unions
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+filterwarnings = ["error"]  # warnings fail tests (unclosed files, deprecations...)
+
+[tool.ty.rules]
+all = "error"
+truthiness-test-of-none-union = "ignore"  # `if reason := mismatch(...)`: reasons are never empty
+unsound-assignment = "ignore"  # `x: T = untyped_api()` is how `Any` gets a type (`unsound-return` stays, as mypy strict)

@@ -10,7 +10,7 @@ import json
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 from hypothesis import strategies as st
 
@@ -88,7 +88,8 @@ class Target:
         return [Input(g.name, g.format, encode(values[g.name], g.type, g.format), g.properties) for g in self.generated]
 
     def output(self, runner: Runner, values: Values) -> Result | None:
-        return None
+        """The output a counterexample's report shows, if any."""
+        raise NotImplementedError
 
     def checks(self, runner: Runner, values: Values) -> Checks | None:
         """Each check's outcome; None: the spec's `assume` skips these inputs."""
@@ -107,15 +108,18 @@ class SpecTarget(Target):
     output_type: Type | None  # None: the body takes no output
     arity: int
 
+    @override
     def output(self, runner: Runner, values: Values) -> Result | None:
         if self.script is None:
             return None
         return runner.run(self.script, self.inputs(values), what="the script")
 
     @property
+    @override
     def assumes(self) -> bool:
         return self.spec.assumes()
 
+    @override
     def checks(self, runner: Runner, values: Values) -> Checks | None:
         inputs = self.inputs(values)
         checks: Checks = {}
@@ -178,17 +182,20 @@ class FunctionTarget(Target):
     function: str
     returns: Type
 
+    @override
     def inputs(self, values: Values) -> list[Input]:
         return [
             Input(g.name, "application/json", to_json(values[g.name], tagged=True).encode()) for g in self.generated
         ]
 
+    @override
     def output(self, runner: Runner, values: Values) -> Result | None:
         return runner.run(self._call(), self.inputs(values), what=f"calling {self.function}")
 
     def _call(self) -> str:
         return dwl.function_call(self.module, self.function, [g.name for g in self.generated])
 
+    @override
     def checks(self, runner: Runner, values: Values) -> Checks:
         result = self.output(runner, values)
         assert result is not None
@@ -267,7 +274,7 @@ def function_targets(runner: Runner, path: Path, root: Path) -> Iterator[Functio
             yield _function_target(module, name, label, described) if described else f"{module}::{label}: skipped"
 
 
-def _reflected(runner: Runner, module: str, functions: list[str]) -> dict[str, dict]:
+def _reflected(runner: Runner, module: str, functions: list[str]) -> dict[str, dict[str, Any]]:
     """Signatures via `dw::core::Types`; per function when the module-wide script fails (e.g. restricted functions)."""
     if not functions:
         return {}
@@ -283,7 +290,7 @@ def _reflected(runner: Runner, module: str, functions: list[str]) -> dict[str, d
     return json.loads(described.data)
 
 
-def _declared(runner: Runner, module: str, signature: dwl.Signature, imports: list[str]) -> dict | None:
+def _declared(runner: Runner, module: str, signature: dwl.Signature, imports: list[str]) -> dict[str, Any] | None:
     try:
         described = runner.run(dwl.declared_introspection(module, signature, imports), [], what=f"module {module}")
     except SpecError:
@@ -291,7 +298,7 @@ def _declared(runner: Runner, module: str, signature: dwl.Signature, imports: li
     return json.loads(described.data) if described.ok else None
 
 
-def _function_target(module: str, function: str, label: str, signature: dict) -> FunctionTarget | str:
+def _function_target(module: str, function: str, label: str, signature: dict[str, Any]) -> FunctionTarget | str:
     params = [p for p in signature["params"] if not p["optional"]]
     types = [from_description(p["type"]) for p in params]  # untyped: Any
     try:

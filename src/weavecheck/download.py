@@ -192,4 +192,5 @@ def _fetch_verified(path: str) -> bytes:
 def _get(url: str) -> bytes:
     request = urllib.request.Request(url, headers={"User-Agent": "weavecheck"})
     with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read()
+        data: bytes = response.read()
+        return data
