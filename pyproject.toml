@@ -27,7 +27,11 @@ Issues = "https://github.com/f-schnabel/weavecheck/issues"
 weavecheck = "weavecheck.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.13"]
+dev = [
+    "pytest>=8",
+    "ruff>=0.13",
+    "ty>=1.5.0",
+]
 
 [build-system]
 requires = ["uv_build>=0.13,<0.15"]
@@ -37,7 +41,8 @@ build-backend = "uv_build"
 line-length = 120
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF", "ANN"]
+ignore = ["ANN401"]  # `Any` for JSON data
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

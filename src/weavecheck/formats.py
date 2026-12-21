@@ -9,7 +9,7 @@ import base64
 import decimal
 import math
 import unicodedata
-from datetime import UTC, timedelta, timezone
+from datetime import UTC, date, time, timedelta, timezone
 from decimal import Decimal
 from enum import StrEnum
 from fractions import Fraction
@@ -139,9 +139,10 @@ def _limited_numbers(limits: Limits) -> st.SearchStrategy[Value]:
         )
     else:
         found = st.decimals(least, most, allow_nan=False, allow_infinity=False)
-        whole = (math.ceil(least) if least is not None else None, math.floor(most) if most is not None else None)
-        if None in whole or whole[0] <= whole[1]:  # type: ignore[operator]
-            found |= st.integers(*whole)
+        first = math.ceil(least) if least is not None else None
+        last = math.floor(most) if most is not None else None
+        if first is None or last is None or first <= last:
+            found |= st.integers(first, last)
     candidates = (*EDGE_NUMBERS, 0, 1, -1, *(_exact(b[0]) for b in (limits.lower, limits.upper) if b))
     edges = [n for n in candidates if limits.violation(n) is None]
     found = found | st.sampled_from(edges) if edges else found
@@ -166,8 +167,8 @@ NUMBERS: st.SearchStrategy[Value] = (
 )
 
 
-def _iso(value: object) -> str:
-    return value.isoformat().replace("+00:00", "Z")  # type: ignore[attr-defined]
+def _iso(value: date | time) -> str:
+    return value.isoformat().replace("+00:00", "Z")
 
 
 def _period() -> st.SearchStrategy[str]:

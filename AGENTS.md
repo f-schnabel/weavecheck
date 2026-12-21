@@ -1,7 +1,8 @@
 # Agent instructions
 
 - Extremely concise; sacrifice grammar for concision. Files LF.
-- Python 3.14 via `uv`; annotated, Ruff lint/format (120 cols): `uv run ruff format . ; uv run ruff check .`.
+- Python 3.14 via `uv`; annotated; Ruff lint/format (120 cols), ty types: `uv run ruff format . ; uv run ruff check . ;
+  uv run ty check` (CI runs all three).
 - Tests: `uv run pytest`; end-to-end ones use `WEAVECHECK_DW_LIB` (Mule runtime or its weave lib), else download DW.
 - Map: `dwl.py` reads DW sources + builds generated scripts; `dw/weavecheck/*.dwl` DW modules on the engine's class
   path (`Describe`: type introspection via `dw::core::Types`; `Decode`: tagged-JSON function args); `values.py` values

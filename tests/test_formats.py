@@ -8,7 +8,7 @@ from weavecheck.encode import dw_literal, encode
 from weavecheck.formats import Format, UnsupportedType, strategy, validate
 from weavecheck.limits import Limits
 from weavecheck.types import Arr, Field, Lit, Obj, Opaque, Prim, Ref, Type, Union, from_description, mismatch
-from weavecheck.values import Element, QName, Repeated, Tagged, read_json, to_json
+from weavecheck.values import Element, QName, Repeated, Tagged, Value, read_json, to_json
 
 N, S = Prim("Number"), Prim("String")
 
@@ -45,7 +45,9 @@ def test_csv_writes_header_and_empty_nulls() -> None:
 
 
 def test_dw_literals_keep_dates_and_escape_interpolation() -> None:
-    value = {"a $b": [Tagged("Date", "2020-01-01"), "$(x)", 1.5e-7, None, Decimal("1E+400"), Tagged("Range", (1, 3))]}
+    value: Value = {
+        "a $b": [Tagged("Date", "2020-01-01"), "$(x)", 1.5e-7, None, Decimal("1E+400"), Tagged("Range", (1, 3))]
+    }
     assert dw_literal(value) == '{"a \\$b": [|2020-01-01|, "\\$(x)", 1.5e-07, null, 1E+400, (1 to 3)]}'
 
 
@@ -80,14 +82,14 @@ def test_recursive_types_resolve_and_generate_finite_values() -> None:
     assert isinstance(kids, Arr) and isinstance(kids.item, Ref) and kids.item.resolved() is tree
 
     @given(strategy(tree, Format.JSON))
-    def conforms(value: object) -> None:
-        assert mismatch(read_json(to_json(value)), tree) is None  # type: ignore[arg-type]
+    def conforms(value: Value) -> None:
+        assert mismatch(read_json(to_json(value)), tree) is None
 
     conforms()
 
 
 def test_xml_writes_attributes_namespaces_and_repeats() -> None:
-    root = {"r": {QName("a", "urn:x"): Repeated([Element(attributes={"id": 1}, value="x"), "y"])}}
+    root: Value = {"r": {QName("a", "urn:x"): Repeated([Element(attributes={"id": 1}, value="x"), "y"])}}
     xml = encode(root, Obj(()), Format.XML).decode()
     assert xml.endswith('<r><ns0:a id="1" xmlns:ns0="urn:x">x</ns0:a><ns0:a>y</ns0:a></r>')
 

@@ -42,8 +42,8 @@ def test_reads_engine_descriptions() -> None:
         ("x", Opaque("Function"), None),
     ],
 )
-def test_mismatch(value: object, type_: Type, expected: str | None) -> None:
-    assert mismatch(value, type_) == expected  # type: ignore[arg-type]
+def test_mismatch(value: Value, type_: Type, expected: str | None) -> None:
+    assert mismatch(value, type_) == expected
 
 
 def test_reads_attributes_repetition_and_wildcard_keys() -> None:
