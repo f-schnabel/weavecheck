@@ -83,3 +83,19 @@ def test_worker_spill_folder_is_removed() -> None:
         folder = engine.tmp
         assert folder is not None and folder.is_dir()
     assert not folder.exists()
+
+
+def test_finds_easter_on_march_31(runner: Runner) -> None:
+    [target] = function_targets(runner, EXAMPLES / "modules/Holidays.dwl", EXAMPLES / "modules")
+    [failed] = [o for o in check(target, runner, examples=100, seed=0) if not o.passed]  # type: ignore[arg-type]
+    assert "-03-00) to Date" in (failed.reason or "")
+
+
+def test_overloads_with_imported_types(runner: Runner) -> None:
+    found = list(function_targets(runner, EXAMPLES / "modules/Trees.dwl", EXAMPLES / "modules"))
+    assert [t.name for t in found if isinstance(t, FunctionTarget)] == [
+        "Trees::count(Tree)",
+        "Trees::count(Array<Tree>)",
+    ]
+    for target in found:
+        assert all(o.passed for o in check(target, runner, examples=100, seed=0)), target  # type: ignore[arg-type]

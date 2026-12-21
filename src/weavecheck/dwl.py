@@ -63,6 +63,10 @@ class Source:
         single = [name for name in dict.fromkeys(names) if names.count(name) == 1]
         return single, sorted({name for name in names if names.count(name) > 1})
 
+    def imports(self) -> list[str]:
+        """Top-level `import` directives: declared types may name types the module imports."""
+        return [m[0].strip() for m in re.finditer(r"^[ \t]*import[ \t][^\n]*", _top_level(self.header), re.M)]
+
     def signatures(self, function: str) -> list[Signature]:
         """`function`'s declared signatures (several when overloaded), read from the text, type parameters replaced by
         their bounds (or `Any`)."""
@@ -266,10 +270,10 @@ def spec_call(spec: Source, arguments: list[str]) -> str:
     )
 
 
-def declared_introspection(module: str, signature: Signature) -> str:
+def declared_introspection(module: str, signature: Signature, imports: list[str]) -> str:
     """A script describing a declared signature's types, for functions `dw::core::Types` cannot reflect."""
     types = [p.type or "Any" for p in signature.params] + [signature.returns or "Any"]
-    aliases = "\n".join(f"type WeavecheckT{i} = {t}" for i, t in enumerate(types))
+    aliases = "\n".join([*imports, *(f"type WeavecheckT{i} = {t}" for i, t in enumerate(types))])
     params = ", ".join(
         f'{{name: "{p.name}", optional: {str(p.optional).lower()}, "type": weavecheckDescribe(WeavecheckT{i}, [])}}'
         for i, p in enumerate(signature.params)

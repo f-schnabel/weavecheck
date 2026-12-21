@@ -255,3 +255,7 @@ def test_xml_writes_attributes_namespaces_and_repeats() -> None:
 def test_range_needs_dataweave_values() -> None:
     with pytest.raises(UnsupportedType, match="application/dw"):
         validate(Prim("Range"), Format.JSON)
+
+
+def test_reads_integers_past_4300_digits() -> None:
+    assert read_json("1" * 5000) == int("1" * 5000)

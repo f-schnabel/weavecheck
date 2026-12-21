@@ -3,6 +3,7 @@ generates for them, and checking values against types."""
 
 import json
 import re
+import sys
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
@@ -211,6 +212,9 @@ def generable(type_: Type, seen: frozenset[int] = frozenset()) -> str | None:
             return next((found for option in options if (found := generable(option, seen))), None)
         case _:
             return None
+
+
+sys.set_int_max_str_digits(0)  # DataWeave numbers are unbounded: read every JSON integer
 
 
 def read_json(text: str | bytes) -> Value:

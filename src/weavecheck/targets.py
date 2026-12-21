@@ -222,7 +222,7 @@ def function_targets(runner: Runner, path: Path, root: Path) -> Iterator[Functio
     for name, signature in _reflected(runner, module, functions).items():
         if "error" in signature:  # `dw::core::Types` fails on 4-parameter functions: read the declared types
             declared = source.signatures(name)
-            signature = _declared(runner, module, declared[0]) if declared else None
+            signature = _declared(runner, module, declared[0], source.imports()) if declared else None
             if signature is None:
                 yield f"{module}::{name}: skipped, DataWeave cannot reflect its type"
                 continue
@@ -230,7 +230,7 @@ def function_targets(runner: Runner, path: Path, root: Path) -> Iterator[Functio
     for name in overloaded:  # dispatch picks the overload matching the generated arguments' types
         for signature in source.signatures(name):
             label = f"{name}({', '.join(p.type or 'Any' for p in signature.params if not p.optional)})"
-            described = _declared(runner, module, signature)
+            described = _declared(runner, module, signature, source.imports())
             yield _function_target(module, name, label, described) if described else f"{module}::{label}: skipped"
 
 
@@ -250,9 +250,9 @@ def _reflected(runner: Runner, module: str, functions: list[str]) -> dict[str, d
     return json.loads(described.data)
 
 
-def _declared(runner: Runner, module: str, signature: dwl.Signature) -> dict | None:
+def _declared(runner: Runner, module: str, signature: dwl.Signature, imports: list[str]) -> dict | None:
     try:
-        described = runner.run(dwl.declared_introspection(module, signature), [], what=f"module {module}")
+        described = runner.run(dwl.declared_introspection(module, signature, imports), [], what=f"module {module}")
     except SpecError:
         return None
     return json.loads(described.data) if described.ok else None
