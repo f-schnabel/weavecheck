@@ -1,8 +1,12 @@
 name: CI
 
-# Manual only while the repo is private (Actions minutes); restore push/pull_request triggers once public.
 on:
+  push:
+  pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   check:
