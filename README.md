@@ -80,8 +80,7 @@ modules. A script cannot export its types; put shared ones in a module that both
 
 `weavecheck Module.dwl` calls each public function with arguments generated from its parameter types and checks that
 it runs and returns its declared type. Type parameters get their upper bound (`T <: Number`: numbers), else any
-value. Functions with untyped or function-typed parameters, overloads, and signatures DataWeave cannot reflect are
-skipped with a note.
+value; so do untyped parameters. Functions with function-typed parameters and overloads are skipped with a note.
 
 ## What gets generated
 

@@ -134,14 +134,20 @@ def test_lists_public_functions(tmp_path: Path) -> None:
     assert dwl.Source.read(path).functions() == (["a"], ["c"])
 
 
-def test_finds_untyped_parameters(tmp_path: Path) -> None:
+def test_reads_declared_signatures(tmp_path: Path) -> None:
     path = tmp_path / "M.dwl"
     path.write_text(
-        "%dw 2.0\nfun id<T <: Array<Any>>(x: T) = x\nfun any(x: Any) = x\n"
-        "fun f(g: (Number) -> String, y, z: {a: Number} = {a: 1}, w = 3) = y\n"
+        "%dw 2.0\nfun id<T, N <: Number>(x: Array<T>, n: N = 1): {a: N} = x\n"
+        "fun f(g: (Number) -> String, y, z: {a: Number} = {a: 1}) = y\n"
     )
     source = dwl.Source.read(path)
-    assert [source.untyped_params(f) for f in ("id", "any", "f")] == [[], [], ["y", "w"]]
+    assert source.signature("id") == dwl.Signature(
+        [dwl.Param("x", "Array<(Any)>", False), dwl.Param("n", "(Number)", True)], "{a: (Number)}"
+    )
+    assert source.signature("f") == dwl.Signature(
+        [dwl.Param("g", "(Number) -> String", False), dwl.Param("y", None, False), dwl.Param("z", "{a: Number}", True)],
+        None,
+    )
 
 
 def test_module_root_is_mule_resources(tmp_path: Path) -> None:

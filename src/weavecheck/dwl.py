@@ -61,38 +61,80 @@ class Source:
         single = [name for name in dict.fromkeys(names) if names.count(name) == 1]
         return single, sorted({name for name in names if names.count(name) > 1})
 
-    def untyped_params(self, function: str) -> list[str]:
-        """Parameters of `function` declared without a type (type parameters like `T` count as typed)."""
+    def signature(self, function: str) -> Signature | None:
+        """`function`'s declared signature, read from the text, type parameters replaced by their bounds (or `Any`)."""
         match = re.search(rf"^[ \t]*fun[ \t]+{function}\b", self.header, re.M)
-        rest = _skip_type_params(self.header[match.end() :]).lstrip() if match else ""
+        if match is None:
+            return None
+        rest = self.header[match.end() :].lstrip()
+        bounds: dict[str, str] = {}
+        if rest.startswith("<"):
+            inner, rest = _balanced(rest)
+            for param in _split(inner):
+                name, _, bound = param.partition("<:")
+                bounds[name.strip()] = bound.strip() or "Any"
+        rest = rest.lstrip()
         if not rest.startswith("("):
-            return []
-        params, depth, current = [], 0, ""
-        for i, char in enumerate(rest[1:], 1):
-            if char == ")" and depth == 0:
-                break
-            arrow = char == ">" and rest[i - 1] == "-"  # `->` in a function type
-            depth += (char in "([{<") - (char in ")]}>" and not arrow)
-            if char == "," and depth == 0:
-                params.append(current)
-                current = ""
-            else:
-                current += char
-        params.append(current)
-        return [name for p in params if (name := p.split("=")[0].strip()) and ":" not in name]
+            return None
+        inner, rest = _balanced(rest)
+        params = []
+        for text in _split(inner):
+            declared, default, _ = text.partition("=")
+            name, colon, type_ = declared.partition(":")
+            params.append(Param(name.strip(), _bind(type_.strip(), bounds) if colon else None, bool(default)))
+        returns = None
+        if (rest := rest.lstrip()).startswith(":"):
+            returns = _bind(_split(rest[1:], until="=")[0].strip(), bounds)
+        return Signature(params, returns)
 
 
-def _skip_type_params(text: str) -> str:
-    """`text` after a leading `<...>` (a function's type parameters), if any."""
-    stripped = text.lstrip()
-    if not stripped.startswith("<"):
-        return text
+@dataclass(frozen=True)
+class Param:
+    name: str
+    type: str | None  # None: untyped
+    optional: bool  # has a default
+
+
+@dataclass(frozen=True)
+class Signature:
+    params: list[Param]
+    returns: str | None
+
+
+def _balanced(text: str) -> tuple[str, str]:
+    """Contents of the bracket group `text` starts with, and the text after it."""
     depth = 0
-    for i, char in enumerate(stripped):
-        depth += (char == "<") - (char == ">")
+    for i in range(len(text)):
+        depth += _depth(text, i)
         if depth == 0:
-            return stripped[i + 1 :]
-    return text
+            return text[1:i], text[i + 1 :]
+    return text[1:], ""
+
+
+def _split(text: str, until: str = "") -> list[str]:
+    """`text` split at top-level commas; stops at a top-level `until` character."""
+    parts, depth, start = [], 0, 0
+    for i, char in enumerate(text):
+        depth += _depth(text, i)
+        if depth == 0 and char == until:
+            return [*parts, text[start:i]]
+        if depth == 0 and char == ",":
+            parts.append(text[start:i])
+            start = i + 1
+    return [part for part in [*parts, text[start:]] if part.strip()]
+
+
+def _depth(text: str, i: int) -> int:
+    char = text[i]
+    if (char == ">" and text[i - 1 : i] == "-") or (char == "<" and text[i + 1 : i + 2] == ":"):  # `->`, `<:`
+        return 0
+    return (char in "([{<") - (char in ")]}>")
+
+
+def _bind(type_: str, bounds: dict[str, str]) -> str:
+    for name, bound in bounds.items():
+        type_ = re.sub(rf"\b{name}\b", f"({bound})", type_)
+    return type_
 
 
 def module_root(path: Path) -> Path:
@@ -185,6 +227,20 @@ def spec_call(spec: Source, arguments: list[str]) -> str:
     return (
         f"%dw 2.0\n{spec.declarations()}\nvar {SPEC_VALUE} = {spec.body}\noutput application/json\n---\n"
         f"{SPEC_VALUE}({', '.join(arguments)})"
+    )
+
+
+def declared_introspection(module: str, signature: Signature) -> str:
+    """A script describing a declared signature's types, for functions `dw::core::Types` cannot reflect."""
+    types = [p.type or "Any" for p in signature.params] + [signature.returns or "Any"]
+    aliases = "\n".join(f"type WeavecheckT{i} = {t}" for i, t in enumerate(types))
+    params = ", ".join(
+        f'{{name: "{p.name}", optional: {str(p.optional).lower()}, "type": weavecheckDescribe(WeavecheckT{i}, [])}}'
+        for i, p in enumerate(signature.params)
+    )
+    return (
+        f"%dw 2.0\nimport dw::core::Types\nimport * from {module}\n{aliases}\n{DESCRIBE}\noutput application/json\n"
+        f"---\n{{params: [{params}], returns: weavecheckDescribe(WeavecheckT{len(types) - 1}, [])}}"
     )
 
 

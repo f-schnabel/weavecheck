@@ -227,14 +227,16 @@ def function_targets(runner: Runner, path: Path, root: Path) -> Iterator[Functio
     if not described.ok:
         raise SpecError(f"{path}: {described.describe()}")
     for name, signature in json.loads(described.data).items():
-        if "error" in signature:
-            yield f"{module}::{name}: skipped, DataWeave cannot reflect its type: {signature['error'].splitlines()[0]}"
-            continue
+        if "error" in signature:  # `dw::core::Types` fails on 4-parameter functions: read the declared types
+            declared = source.signature(name)
+            fallback = runner.run(dwl.declared_introspection(module, declared), [], what=name) if declared else None
+            if fallback is None or not fallback.ok:
+                reason = signature["error"].splitlines()[0]
+                yield f"{module}::{name}: skipped, DataWeave cannot reflect its type: {reason}"
+                continue
+            signature = json.loads(fallback.data)
         params = [p for p in signature["params"] if not p["optional"]]
-        types = [from_description(p["type"]) for p in params]
-        if untyped := [p["name"] for p in params if p["name"] in source.untyped_params(name)]:
-            yield f"{module}::{name}: skipped, untyped parameter {untyped[0]} (annotate it to test)"
-            continue
+        types = [from_description(p["type"]) for p in params]  # untyped: Any
         try:
             for type_ in types:
                 validate(type_, Format.DW)

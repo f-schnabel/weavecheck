@@ -47,7 +47,8 @@ def test_module_spec_without_script(runner: Runner) -> None:
 def test_module_functions_from_signatures(runner: Runner) -> None:
     path = EXAMPLES / "modules/Strings.dwl"
     targets = list(function_targets(runner, path, dwl.module_root(path)))
-    assert "Strings::shout: skipped, untyped parameter s (annotate it to test)" in targets
+    shout = next(t for t in targets if isinstance(t, FunctionTarget) and t.function == "shout")  # untyped: Any
+    assert "'++'" in next(o.reason or "" for o in check(shout, runner, examples=100, seed=0) if not o.passed)
     percent = next(t for t in targets if isinstance(t, FunctionTarget) and t.function == "percent")
     [failed] = [o for o in check(percent, runner, examples=100, seed=0) if not o.passed]
     assert "Division by zero" in (failed.reason or "")
@@ -70,6 +71,7 @@ def test_xml_attributes_and_repeated_keys(runner: Runner) -> None:
 
 def test_generic_and_any_parameters_are_tested(runner: Runner) -> None:
     found = list(function_targets(runner, EXAMPLES / "modules/Generics.dwl", EXAMPLES / "modules"))
-    assert sorted(t.function for t in found if isinstance(t, FunctionTarget)) == ["describe", "first", "larger"]
+    functions = ["between", "describe", "first", "larger"]
+    assert sorted(t.function for t in found if isinstance(t, FunctionTarget)) == functions
     for target in found:
         assert all(o.passed for o in check(target, runner, examples=100, seed=0)), target  # type: ignore[arg-type]
