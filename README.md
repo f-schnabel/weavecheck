@@ -2,9 +2,27 @@
 
 Property-based testing for [DataWeave](https://docs.mulesoft.com/dataweave/latest/). weavecheck generates inputs from
 DataWeave types, runs your scripts and module functions on a real DataWeave engine, and shrinks every failure to a
-minimal input (via [Hypothesis](https://hypothesis.works)). Specs are DataWeave too.
+minimal input (via [Hypothesis](https://hypothesis.works)).
 
+This [DataWeave spec](examples/orders-xml/transform.spec.dwl) checks that
+[`transform.dwl`](examples/orders-xml/transform.dwl) produces one JSON row per XML order and preserves the order IDs.
+
+```dataweave
+%dw 2.0
+import * from types::Orders
+input payload: OrdersXml application/xml
+output application/json
+---
+(rows: OrderRows) -> {
+    "one row per order": sizeOf(rows) == sizeOf(payload.orders.*order default []),
+    "ids kept": (rows map $.id) == ((payload.orders.*order default []) map ($.id as Number))
+}
 ```
+
+weavecheck generates XML from [`OrdersXml`](examples/orders-xml/types/Orders.dwl) and finds a crash with just one order.
+
+```console
+$ uv run weavecheck examples/orders-xml/transform.spec.dwl
 examples/orders-xml/transform.spec.dwl
   FAIL  runs without errors
         RUNTIME: You called the function 'map' with these arguments:
@@ -14,7 +32,8 @@ examples/orders-xml/transform.spec.dwl
             <orders><order><id>0</id><customer></customer></order></orders>
 ```
 
-One `<order>` reads as an object, not an array: the kind of bug that example-based tests miss.
+With one `<order>`, `payload.orders.order` gives `map` an object. The [fixed script](examples/orders-xml/fixed.dwl)
+uses `payload.orders.*order default []` to get an array for any number of orders.
 
 Status: alpha. Not affiliated with or endorsed by MuleSoft or Salesforce.
 
@@ -52,18 +71,8 @@ Exit code: 0 all checks hold, 1 a check failed, 2 spec or engine error.
 
 ## Specs
 
-`x.spec.dwl` next to the script `x.dwl` it tests:
-
-```dataweave
-%dw 2.0
-import * from types::Orders
-input payload: OrdersXml application/xml    // generated, passed to x.dwl
-output application/json
----
-(rows: OrderRows) -> {                      // x.dwl's output; its type is the output contract
-    "one row per order": sizeOf(rows) == sizeOf(payload.orders.*order default []),
-}
-```
+Put `x.spec.dwl` next to the script `x.dwl` it tests. In the example above, weavecheck passes the generated
+`payload` to `transform.dwl`, checks its output against `OrderRows`, then passes that output to the spec as `rows`.
 
 - `input` directives: the inputs to generate, their types and MIME types (`application/json`, `application/xml`,
   `application/csv`, `application/dw`; reader properties after the MIME type).
