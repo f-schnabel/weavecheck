@@ -24,6 +24,7 @@ from weavecheck.types import (
     from_description,
     mismatch,
     read_json,
+    show,
     to_json,
 )
 
@@ -259,3 +260,28 @@ def test_range_needs_dataweave_values() -> None:
 
 def test_reads_integers_past_4300_digits() -> None:
     assert read_json("1" * 5000) == int("1" * 5000)
+
+
+def _obj(**fields: str) -> dict:
+    keys = [{"key": k.rstrip("_"), "optional": k.endswith("_"), "type": {"kind": t}} for k, t in fields.items()]
+    return {"kind": "Object", "fields": keys}
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ([_obj(a="Number"), _obj(a="String")], "{a: Number | String}"),  # DataWeave accepts either
+        ([_obj(a_="Number"), _obj(a="String")], "{a: Number | String}"),  # required if either requires it
+        (
+            [{"kind": "Union", "options": [_obj(a="Number"), _obj(b="String")]}, _obj(c_="Boolean")],
+            "{a: Number, c?: Boolean} | {b: String, c?: Boolean}",
+        ),
+        ([_obj(), _obj(a="Number")], "{a: Number}"),
+        ([{"kind": "String"}, {"kind": "Any"}], "String"),
+        ([{"kind": "Number"}, {"kind": "Literal", "value": 1}], "1"),
+        ([{"kind": "String"}, {"kind": "Number"}], "empty intersection"),
+        ([{"kind": "Function"}, _obj(a="Number")], "intersection"),
+    ],
+)
+def test_intersections(options: list[dict], expected: str) -> None:
+    assert show(from_description({"kind": "Intersection", "options": options})) == expected

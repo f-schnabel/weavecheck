@@ -99,3 +99,15 @@ def test_overloads_with_imported_types(runner: Runner) -> None:
     ]
     for target in found:
         assert all(o.passed for o in check(target, runner, examples=100, seed=0)), target  # type: ignore[arg-type]
+
+
+def test_intersection_parameters(runner: Runner) -> None:
+    found = function_targets(runner, EXAMPLES / "modules/Blocks.dwl", EXAMPLES / "modules")
+    failed = {
+        t.function
+        for t in found
+        if isinstance(t, FunctionTarget)
+        for o in check(t, runner, examples=100, seed=0)
+        if not o.passed
+    }
+    assert failed == {"label"}  # generated values are Sections to DataWeave (`checked`, `focus`)

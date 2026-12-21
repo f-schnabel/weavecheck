@@ -142,11 +142,7 @@ def _read(description: dict[str, Any], named: dict[str, Type], refs: list[Ref]) 
         case "Union":
             type_ = Union(tuple(_read(option, named, refs) for option in description["options"]))
         case "Intersection":
-            options = [_read(option, named, refs) for option in description["options"]]
-            if all(isinstance(option, Obj) for option in options):
-                type_ = Obj(tuple(f for option in options for f in option.fields))  # type: ignore[union-attr]
-            else:
-                type_ = Opaque("intersection")
+            type_ = _intersection([_read(option, named, refs) for option in description["options"]])
         case "Array":
             type_ = Arr(_read(description["item"], named, refs))
         case "Object":
@@ -173,6 +169,76 @@ def _read(description: dict[str, Any], named: dict[str, Type], refs: list[Ref]) 
     if name := description.get("name"):
         named.setdefault(name, type_)
     return type_
+
+
+class _Unsupported(Exception):
+    pass
+
+
+def _intersection(options: list[Type]) -> Type:
+    """`A & B & ...` as DataWeave's runtime checks it: unions distribute, `Any` and `Object` add nothing, objects
+    merge (a key on both sides takes either type, required if either requires it); no values: `Opaque`."""
+    combined: list[Type] = [Prim("Any")]
+    for option in options:
+        alternatives = option.options if isinstance(option, Union) else (option,)
+        try:
+            found = [both for c in combined for a in alternatives if (both := _both(c, a)) is not None]
+        except _Unsupported:
+            return Opaque("intersection")
+        combined = list(dict.fromkeys(found))
+    if not combined:
+        return Opaque("empty intersection")
+    return combined[0] if len(combined) == 1 else Union(tuple(combined))
+
+
+def _both(a: Type, b: Type) -> Type | None:
+    """The intersection of two non-union types, None if no value has both."""
+    if isinstance(a, Opaque | Ref | Union) or isinstance(b, Opaque | Ref | Union):
+        raise _Unsupported
+    if a == b or b == Prim("Any") or (b == Prim("Object") and isinstance(a, Obj)):
+        return a
+    if a == Prim("Any") or (a == Prim("Object") and isinstance(b, Obj)):
+        return b
+    match a, b:
+        case Obj(), Obj():
+            return _merged(a, b)
+        case Arr(x), Arr(y):
+            item = _intersection([x, y])
+            return None if isinstance(item, Opaque) and item.name == "empty intersection" else Arr(item)
+        case (Lit(value), Prim(name)) | (Prim(name), Lit(value)):
+            return Lit(value) if _literal_kind(value) == name else None
+    return None
+
+
+def _literal_kind(value: object) -> str:
+    return "Boolean" if isinstance(value, bool) else "Number" if isinstance(value, int | float) else "String"
+
+
+def _merged(a: Obj, b: Obj) -> Obj:
+    fields: dict[tuple[str, str | None], Field] = {}
+    for f in a.fields + b.fields:
+        key = (f.key, f.namespace)
+        if (seen := fields.get(key)) is None:
+            fields[key] = f
+            continue
+        types = tuple(dict.fromkeys((*_options(seen.type), *_options(f.type))))
+        fields[key] = Field(
+            f.key,
+            types[0] if len(types) == 1 else Union(types),
+            seen.optional and f.optional,
+            seen.repeated or f.repeated,
+            f.namespace,
+            seen.attributes + tuple(x for x in f.attributes if x not in seen.attributes),
+        )
+    rest = a.rest or b.rest
+    if a.rest is not None and b.rest is not None:
+        types = tuple(dict.fromkeys((*_options(a.rest.type), *_options(b.rest.type))))
+        rest = Field("_", types[0] if len(types) == 1 else Union(types), a.rest.optional and b.rest.optional)
+    return Obj(tuple(fields.values()), rest)
+
+
+def _options(type_: Type) -> tuple[Type, ...]:
+    return type_.options if isinstance(type_, Union) else (type_,)
 
 
 def show(type_: Type) -> str:

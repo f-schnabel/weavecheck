@@ -298,7 +298,8 @@ DECODE = """
 fun weavecheckDecode(v: Any): Any = v match {
   case a is Array -> a map weavecheckDecode($)
   case o is Object -> o."\\$wc" match {
-    case "Obj" -> {(o.pairs map (p) -> {(p.k) @((weavecheckDecode(p.a))): weavecheckDecode(p.v)})}
+    // not `{(pairs)}`: DataWeave 2.13 mischecks such objects against `{c?: T} & {a: U}` (order-dependent)
+    case "Obj" -> o.pairs reduce ((p, acc = {}) -> acc ++ {(p.k) @((weavecheckDecode(p.a))): weavecheckDecode(p.v)})
     case "Date" -> o.v as Date
     case "DateTime" -> o.v as DateTime
     case "LocalDateTime" -> o.v as LocalDateTime
