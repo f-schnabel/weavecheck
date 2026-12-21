@@ -11,7 +11,6 @@ This [DataWeave spec](examples/orders-xml/transform.spec.dwl) checks that
 %dw 2.0
 import * from types::Orders
 input payload: OrdersXml application/xml
-output application/json
 ---
 (rows: OrderRows) -> {
     "one row per order": sizeOf(rows) == sizeOf(payload.orders.*order default []),
@@ -76,6 +75,7 @@ Put `x.spec.dwl` next to the script `x.dwl` it tests. In the example above, weav
 
 - `input` directives: the inputs to generate, their types and MIME types (`application/json`, `application/xml`,
   `application/csv`, `application/dw`; reader properties after the MIME type).
+- No `output` directive needed: weavecheck ignores one.
 - Body: a function returning an object of named checks; each must be `true`. Parameters count by position, names are
   free: the script's output, then (optional) the `--against` script's output, e.g. `(x, old) -> {same: x == old}`.
 - Always checked: the script runs without errors, and its output conforms to the first parameter's type.
