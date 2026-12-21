@@ -134,6 +134,16 @@ def test_lists_public_functions(tmp_path: Path) -> None:
     assert dwl.Source.read(path).functions() == (["a"], ["c"])
 
 
+def test_finds_untyped_parameters(tmp_path: Path) -> None:
+    path = tmp_path / "M.dwl"
+    path.write_text(
+        "%dw 2.0\nfun id<T <: Array<Any>>(x: T) = x\nfun any(x: Any) = x\n"
+        "fun f(g: (Number) -> String, y, z: {a: Number} = {a: 1}, w = 3) = y\n"
+    )
+    source = dwl.Source.read(path)
+    assert [source.untyped_params(f) for f in ("id", "any", "f")] == [[], [], ["y", "w"]]
+
+
 def test_module_root_is_mule_resources(tmp_path: Path) -> None:
     module = tmp_path / "src/main/resources/lib/text/Strings.dwl"
     module.parent.mkdir(parents=True)

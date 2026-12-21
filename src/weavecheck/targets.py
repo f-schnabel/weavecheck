@@ -227,9 +227,12 @@ def function_targets(runner: Runner, path: Path, root: Path) -> Iterator[Functio
     if not described.ok:
         raise SpecError(f"{path}: {described.describe()}")
     for name, signature in json.loads(described.data).items():
+        if "error" in signature:
+            yield f"{module}::{name}: skipped, DataWeave cannot reflect its type: {signature['error'].splitlines()[0]}"
+            continue
         params = [p for p in signature["params"] if not p["optional"]]
         types = [from_description(p["type"]) for p in params]
-        if untyped := [p["name"] for p, t in zip(params, types, strict=True) if t == Prim("Any")]:
+        if untyped := [p["name"] for p in params if p["name"] in source.untyped_params(name)]:
             yield f"{module}::{name}: skipped, untyped parameter {untyped[0]} (annotate it to test)"
             continue
         try:

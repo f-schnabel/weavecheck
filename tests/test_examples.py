@@ -66,3 +66,10 @@ def test_new_types_from_signatures(runner: Runner) -> None:
 def test_xml_attributes_and_repeated_keys(runner: Runner) -> None:
     found = failures(runner, "feed-xml/titles.spec.dwl")
     assert found == {"output is Array<{id: Number, title: String}>": "$[0].title: expected String, got null"}
+
+
+def test_generic_and_any_parameters_are_tested(runner: Runner) -> None:
+    found = list(function_targets(runner, EXAMPLES / "modules/Generics.dwl", EXAMPLES / "modules"))
+    assert sorted(t.function for t in found if isinstance(t, FunctionTarget)) == ["describe", "first", "larger"]
+    for target in found:
+        assert all(o.passed for o in check(target, runner, examples=100, seed=0)), target  # type: ignore[arg-type]

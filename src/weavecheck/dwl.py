@@ -61,6 +61,39 @@ class Source:
         single = [name for name in dict.fromkeys(names) if names.count(name) == 1]
         return single, sorted({name for name in names if names.count(name) > 1})
 
+    def untyped_params(self, function: str) -> list[str]:
+        """Parameters of `function` declared without a type (type parameters like `T` count as typed)."""
+        match = re.search(rf"^[ \t]*fun[ \t]+{function}\b", self.header, re.M)
+        rest = _skip_type_params(self.header[match.end() :]).lstrip() if match else ""
+        if not rest.startswith("("):
+            return []
+        params, depth, current = [], 0, ""
+        for i, char in enumerate(rest[1:], 1):
+            if char == ")" and depth == 0:
+                break
+            arrow = char == ">" and rest[i - 1] == "-"  # `->` in a function type
+            depth += (char in "([{<") - (char in ")]}>" and not arrow)
+            if char == "," and depth == 0:
+                params.append(current)
+                current = ""
+            else:
+                current += char
+        params.append(current)
+        return [name for p in params if (name := p.split("=")[0].strip()) and ":" not in name]
+
+
+def _skip_type_params(text: str) -> str:
+    """`text` after a leading `<...>` (a function's type parameters), if any."""
+    stripped = text.lstrip()
+    if not stripped.startswith("<"):
+        return text
+    depth = 0
+    for i, char in enumerate(stripped):
+        depth += (char == "<") - (char == ">")
+        if depth == 0:
+            return stripped[i + 1 :]
+    return text
+
 
 def module_root(path: Path) -> Path:
     """Where imports resolve: the nearest `src/main/resources` above `path` (a Mule project), else its folder."""
@@ -156,9 +189,11 @@ def spec_call(spec: Source, arguments: list[str]) -> str:
 
 
 def module_introspection(module: str, functions: list[str]) -> str:
-    described = ", ".join(f'"{name}": weavecheckSignature({name})' for name in functions)
+    safe = "then (if ($.success) $.result else {error: $.error.message})"  # reflection fails on some signatures
+    described = ", ".join(f'"{name}": try(() -> weavecheckSignature({name})) {safe}' for name in functions)
     return (
-        f"%dw 2.0\nimport dw::core::Types\nimport * from {module}\n{DESCRIBE}\noutput application/json\n---\n"
+        f"%dw 2.0\nimport dw::core::Types\nimport try from dw::Runtime\nimport * from {module}\n{DESCRIBE}\n"
+        "output application/json\n---\n"
         f"{{{described}}}"
     )
 
