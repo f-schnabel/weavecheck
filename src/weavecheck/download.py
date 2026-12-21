@@ -191,6 +191,11 @@ def _fetch_verified(path: str) -> bytes:
 
 def _get(url: str) -> bytes:
     request = urllib.request.Request(url, headers={"User-Agent": "weavecheck"})
-    with urllib.request.urlopen(request, timeout=60) as response:
+    try:
+        response = urllib.request.urlopen(request, timeout=60)
+    except urllib.error.HTTPError as error:
+        error.close()  # an HTTP error holds the response: unclosed, it warns when collected
+        raise
+    with response:
         data: bytes = response.read()
         return data
