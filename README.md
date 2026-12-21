@@ -115,8 +115,30 @@ NaN and Infinity do not exist in DataWeave: numbers are exact decimals, so weave
 numbers instead. Outputs are read with exact decimals too.
 
 Output checks are deep (every array item, every key); the engine's own `is` and parameter checks look at arrays
-shallowly. Not checked on outputs: attributes, closed (`{| |}`) and ordered (`{- -}`) objects, and type metadata such
-as `String {format: ...}`, which `dw::core::Types` does not expose.
+shallowly. Not checked on outputs: attributes, closed (`{| |}`) and ordered (`{- -}`) objects.
+
+### Restricting values
+
+Type metadata with JSON Schema keywords restricts generated values and is checked on outputs
+([example](examples/modules/Pricing.dwl)):
+
+```dataweave
+type Cents = Number {minimum: 0, multipleOf: 1}
+type Currency = String {pattern: "^[A-Z]{3}\$"}
+fun share(amount: Cents, people: Number {minimum: 1, maximum: 50}): Cents = floor(amount / people)
+```
+
+| Type | Keywords |
+|---|---|
+| `Number` | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf` |
+| `String` | `minLength`, `maxLength` (UTF-16 units, as `sizeOf`), `pattern` |
+| `Array<T>` | `minItems`, `maxItems` |
+
+- `pattern` is unanchored and `$` is the end of the text, as in JSON Schema. Escape `$` in DataWeave strings (`\$`).
+  Patterns Python cannot read (e.g. `\p{Alpha}`) skip the target with a note.
+- Generated values still include edge cases (bounds, `"007"`, `1E+400`...) that satisfy the keywords.
+- DataWeave ignores this metadata in calls and dispatch, but `5 is Cents` is `false` (`is` compares metadata).
+- Other metadata (`format`, `class`...) is ignored. Intersections apply both sides' keywords.
 
 ## Security
 

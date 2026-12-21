@@ -26,6 +26,7 @@ from weavecheck.types import (
     read_json,
     show,
     to_json,
+    violation,
 )
 
 N, S = Prim("Number"), Prim("String")
@@ -74,6 +75,11 @@ TYPES = [
     Prim("Any"),
     Prim("Object"),
     Union((Lit("a"), Lit(1))),
+    Prim("Number", (("exclusiveMinimum", 0), ("maximum", 1))),
+    Prim("Number", (("multipleOf", 0.25), ("minimum", -2))),
+    Prim("String", (("pattern", r"^[A-Z]{3}$"),)),
+    Prim("String", (("minLength", 2), ("maxLength", 3), ("pattern", "[0-9]"))),
+    Arr(N, (("minItems", 2), ("maxItems", 2))),
 ]
 
 
@@ -285,3 +291,31 @@ def _obj(**fields: str) -> dict:
 )
 def test_intersections(options: list[dict], expected: str) -> None:
     assert show(from_description({"kind": "Intersection", "options": options})) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "limits", "broken"),
+    [
+        (0, (("minimum", 0),), None),
+        (0, (("exclusiveMinimum", 0),), "lower bound"),
+        (Decimal("1E+400"), (("multipleOf", 0.25),), None),
+        (Decimal("0.3"), (("multipleOf", 0.25),), "multipleOf 0.25"),
+        ("😀", (("maxLength", 1),), "upper bound"),  # UTF-16 units, as DataWeave's sizeOf
+        ("ABC\n", (("pattern", "^[A-Z]{3}$"),), "pattern ^[A-Z]{3}$"),  # `$`: end of text, as in JSON Schema
+        ("xABCx", (("pattern", "[A-Z]{3}"),), None),  # unanchored
+        ([1], (("minItems", 2),), "lower bound"),
+        (5, (("maximum", 9), ("maximum", 4)), "upper bound"),  # the strictest of an intersection's
+    ],
+)
+def test_limits(value: object, limits: tuple, broken: str | None) -> None:
+    assert violation(value, limits) == broken  # type: ignore[arg-type]
+
+
+def test_reads_limits_from_metadata() -> None:
+    number = from_description({"kind": "Number", "metadata": {"minimum": 0, "format": "#", "maxLength": 3}})
+    assert number == Prim("Number", (("minimum", 0),))  # other metadata and other kinds' keywords: ignored
+    assert show(number) == "Number {minimum: 0}"
+    empty = from_description({"kind": "Number", "metadata": {"minimum": 2, "exclusiveMaximum": 2}})
+    java = from_description({"kind": "String", "metadata": {"pattern": r"\p{Alpha}"}})
+    assert isinstance(empty, Opaque) and "no value is in range" in empty.name
+    assert isinstance(java, Opaque) and "not a Python regex" in java.name

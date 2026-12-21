@@ -7,10 +7,14 @@ offsets, absent optional fields. Hypothesis shrinks failures towards the simples
 
 import base64
 import csv
+import decimal
 import io
+import math
+import unicodedata
 from datetime import UTC, timedelta, timezone
 from decimal import Decimal
 from enum import StrEnum
+from fractions import Fraction
 from xml.sax.saxutils import escape, quoteattr
 
 from hypothesis import strategies as st
@@ -19,6 +23,7 @@ from weavecheck.types import (
     Arr,
     Element,
     Field,
+    Limits,
     Lit,
     Obj,
     Opaque,
@@ -30,9 +35,12 @@ from weavecheck.types import (
     Type,
     Union,
     Value,
+    bounds,
     generable,
+    regex,
     show,
     to_json,
+    violation,
 )
 
 
@@ -136,14 +144,63 @@ EDGE_NUMBERS = [
 OFFSETS = [UTC] + [timezone(timedelta(minutes=m)) for m in (60, -300, 330, 345, 840, -720)]
 
 
-def _text(fmt: Format) -> st.SearchStrategy[str]:
+def _characters(fmt: Format) -> st.SearchStrategy[str]:
     if fmt is Format.XML:  # XML 1.0 cannot carry control characters other than tab/newline
-        characters = st.characters(exclude_categories=("Cs", "Cn", "Cc")) | st.sampled_from("\t\n")
-        edges = [e for e in EDGE_TEXT if e.isprintable() or e in "\t\n"]
-    else:
-        characters = st.characters(exclude_categories=("Cs", "Cn"))
-        edges = EDGE_TEXT
+        return st.characters(exclude_categories=("Cs", "Cn", "Cc")) | st.sampled_from("\t\n")
+    return st.characters(exclude_categories=("Cs", "Cn"))
+
+
+def _carried(text: str, fmt: Format) -> bool:
+    """Whether `fmt` carries `text` (XML 1.0: no control characters other than tab and newline)."""
+    return fmt is not Format.XML or all(unicodedata.category(c) != "Cc" or c in "\t\n" for c in text)
+
+
+def _text(fmt: Format) -> st.SearchStrategy[str]:
+    characters = _characters(fmt)
+    edges = [e for e in EDGE_TEXT if _carried(e, fmt)]
     return st.text(characters, max_size=12) | st.sampled_from(edges) | st.text(characters, min_size=50, max_size=300)
+
+
+def _limited_text(fmt: Format, limits: Limits) -> st.SearchStrategy[Value]:
+    """Strings within `minLength`, `maxLength` and `pattern` (unanchored: other text around a match)."""
+    low, high = bounds(limits)
+    shortest, longest = int(low[0]) if low else 0, int(high[0]) if high else None
+    patterns = [value for key, value in limits if key == "pattern"]
+    if patterns:
+        found: st.SearchStrategy[str] = st.from_regex(regex(patterns[0]))
+    else:
+        found = st.text(_characters(fmt), min_size=shortest, max_size=longest if longest is not None else shortest + 12)
+        if longest is None:
+            found |= st.text(_characters(fmt), min_size=shortest + 50, max_size=shortest + 300)
+    edges = [e for e in EDGE_TEXT if violation(e, limits) is None and _carried(e, fmt)]
+    found = found | st.sampled_from(edges) if edges else found
+    return found.filter(lambda text: violation(text, limits) is None and _carried(text, fmt))
+
+
+def _limited_numbers(limits: Limits) -> st.SearchStrategy[Value]:
+    """Numbers within `minimum`, `maximum`, their exclusive forms and `multipleOf`, plus the bounds themselves."""
+    low, high = bounds(limits)
+    least, most = (low[0] if low else None), (high[0] if high else None)
+    steps = [Decimal(str(value)) for key, value in limits if key == "multipleOf"]
+    if steps:
+        step = Fraction(steps[0])
+        first = math.ceil(Fraction(least) / step) if least is not None else None
+        last = math.floor(Fraction(most) / step) if most is not None else None
+        exact = decimal.Context(prec=100_000)  # k * step without rounding
+        found: st.SearchStrategy[Value] = st.integers(first, last).map(lambda k: _exact(exact.multiply(k, steps[0])))
+    else:
+        found = st.decimals(least, most, allow_nan=False, allow_infinity=False)
+        whole = (math.ceil(least) if least is not None else None, math.floor(most) if most is not None else None)
+        if None in whole or whole[0] <= whole[1]:  # type: ignore[operator]
+            found |= st.integers(*whole)
+    candidates = (*EDGE_NUMBERS, 0, 1, -1, *(_exact(b[0]) for b in (low, high) if b))
+    edges = [n for n in candidates if violation(n, limits) is None]
+    found = found | st.sampled_from(edges) if edges else found
+    return found.filter(lambda n: violation(n, limits) is None)
+
+
+def _exact(number: Decimal) -> Value:
+    return int(number) if number == number.to_integral_value() else number
 
 
 def _keys(fmt: Format) -> st.SearchStrategy[str]:
@@ -188,10 +245,10 @@ def strategy(type_: Type, fmt: Format, depth: int = 0) -> st.SearchStrategy[Valu
     """Values of `type_` that `fmt` can carry."""
     deep = depth >= MAX_DEPTH
     match type_:
-        case Prim("String"):
-            return _text(fmt)
-        case Prim("Number"):
-            return NUMBERS
+        case Prim("String", limits):
+            return _limited_text(fmt, limits) if limits else _text(fmt)
+        case Prim("Number", limits):
+            return _limited_numbers(limits) if limits else NUMBERS
         case Prim("Boolean"):
             return st.booleans()
         case Prim("Null"):
@@ -210,8 +267,13 @@ def strategy(type_: Type, fmt: Format, depth: int = 0) -> st.SearchStrategy[Valu
             return strategy(type_.resolved(), fmt, depth + 1)
         case Lit(value):
             return st.just(value)
-        case Arr(item):
-            return st.just([]) if deep else st.lists(strategy(item, fmt, depth), max_size=6)
+        case Arr(item, limits):
+            low, high = bounds(limits)
+            fewest = int(low[0]) if low else 0
+            most = fewest if deep else int(high[0]) if high else max(fewest, 6)
+            if most == 0:  # recursive types: no item strategy below the depth limit
+                return st.just([])
+            return st.lists(strategy(item, fmt, depth), min_size=fewest, max_size=most)
         case Obj(fields, rest):
             return _object(fields, rest, fmt, depth)
         case Union(options):

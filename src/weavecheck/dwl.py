@@ -193,8 +193,14 @@ DESCRIBE = """
 fun weavecheckDescribe(t: Type, seen: Array<String>): Any =
   if (Types::isReferenceType(t) and (seen contains Types::nameOf(t))) {kind: "Ref", name: Types::nameOf(t)}
   else if (Types::isReferenceType(t))
-    weavecheckStructure(t, seen << Types::nameOf(t)) ++ {name: Types::nameOf(t)}
-  else weavecheckStructure(t, seen)
+    weavecheckStructure(t, seen << Types::nameOf(t)) ++ {name: Types::nameOf(t)} ++ weavecheckMetadata(t)
+  else weavecheckStructure(t, seen) ++ weavecheckMetadata(t)
+
+fun weavecheckMetadata(t: Type): Object = do {
+  var metadata = Types::metadataOf(t) default {}
+  ---
+  if (isEmpty(metadata)) {} else {metadata: metadata}
+}
 
 fun weavecheckStructure(t: Type, seen: Array<String>): Any =
   if (sizeOf(seen) > 32) {kind: "Any"}

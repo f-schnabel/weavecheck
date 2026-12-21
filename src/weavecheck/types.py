@@ -6,6 +6,7 @@ import re
 import sys
 from dataclasses import dataclass, field
 from decimal import Decimal
+from fractions import Fraction
 from typing import Any
 
 type Value = bool | int | float | Decimal | str | Tagged | Element | Repeated | list[Value] | dict[str, Value] | None
@@ -49,6 +50,7 @@ class Prim:
     """`String`, `Number`, `Boolean`, `Null`, `Any`, `Object` (any object) or a type in `TAGGED`."""
 
     name: str
+    limits: Limits = ()  # Number, String: JSON Schema keywords from type metadata, e.g. `Number {minimum: 0}`
 
 
 @dataclass(frozen=True)
@@ -66,6 +68,7 @@ class Lit:
 @dataclass(frozen=True)
 class Arr:
     item: Type
+    limits: Limits = ()  # `minItems`, `maxItems`
 
 
 @dataclass(frozen=True)
@@ -102,6 +105,13 @@ class Ref:
 
 
 type Type = Prim | Opaque | Lit | Arr | Obj | Union | Ref
+type Limits = tuple[tuple[str, Any], ...]
+
+KEYWORDS = {  # type metadata weavecheck generates and checks by; other metadata (`format`, `class`...) is ignored
+    "Number": ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"),
+    "String": ("minLength", "maxLength", "pattern"),
+    "Array": ("minItems", "maxItems"),
+}
 
 TEMPORAL = {
     "Date": r"[+-]?\d{4,}-\d{2}-\d{2}",
@@ -166,9 +176,96 @@ def _read(description: dict[str, Any], named: dict[str, Type], refs: list[Ref]) 
             type_ = Prim(ALIASES[kind])
         case _:
             type_ = Opaque(kind)
+    if metadata := description.get("metadata"):
+        type_ = _limited(type_, metadata)
     if name := description.get("name"):
         named.setdefault(name, type_)
     return type_
+
+
+def _limited(type_: Type, metadata: dict[str, Any]) -> Type:
+    kind = "Array" if isinstance(type_, Arr) else type_.name if isinstance(type_, Prim) else None
+    limits = tuple((k, metadata[k]) for k in KEYWORDS.get(kind or "", ()) if k in metadata)
+    if not limits:
+        return type_
+    if problem := _invalid(limits):
+        return Opaque(f"{show(type_)} {_show_limits(limits)} ({problem})")
+    return Arr(type_.item, limits) if isinstance(type_, Arr) else Prim(type_.name, limits)  # type: ignore[union-attr]
+
+
+def _invalid(limits: Limits) -> str | None:
+    """Why `limits` describe no values (or none weavecheck can generate), or None."""
+    for key, value in limits:
+        if key == "pattern":
+            if not isinstance(value, str):
+                return "pattern must be a string"
+            try:
+                regex(value)
+            except re.error as error:
+                return f"pattern is not a Python regex: {error}"
+        elif not _number(value) or (key == "multipleOf" and Decimal(str(value)) <= 0):
+            return f"{key} must be a {'positive ' if key == 'multipleOf' else ''}number"
+    low, high = bounds(limits)
+    if low is not None and high is not None and (low[0] > high[0] or (low[0] == high[0] and (low[1] or high[1]))):
+        return "no value is in range"
+    return None
+
+
+def regex(pattern: str) -> re.Pattern[str]:
+    """A `pattern` keyword as Python regex: `$` is the end of the text, as in JSON Schema (not before a final
+    newline, as in Python and Java)."""
+    out, escaped, in_class = [], False, False
+    for c in pattern:
+        if escaped:
+            escaped = False
+        elif c == "\\":
+            escaped = True
+        elif c == "[":
+            in_class = True
+        elif c == "]":
+            in_class = False
+        elif c == "$" and not in_class:
+            c = r"\Z"
+        out.append(c)
+    return re.compile("".join(out))
+
+
+def limit(limits: Limits, key: str) -> Any:
+    """`key`'s value; the first when an intersection gives it twice (`bounds` and `violation` use them all)."""
+    return next((value for k, value in limits if k == key), None)
+
+
+LOWER = {"minimum": False, "exclusiveMinimum": True, "minLength": False, "minItems": False}  # keyword: exclusive
+UPPER = {"maximum": False, "exclusiveMaximum": True, "maxLength": False, "maxItems": False}
+
+
+def bounds(limits: Limits) -> tuple[tuple[Decimal, bool] | None, tuple[Decimal, bool] | None]:
+    """The strictest lower and upper bound of a number or size, as (value, exclusive), or None."""
+    lower = [(Decimal(str(v)), LOWER[k]) for k, v in limits if k in LOWER]
+    upper = [(Decimal(str(v)), UPPER[k]) for k, v in limits if k in UPPER]
+    return max(lower, default=None), min(upper, key=lambda b: (b[0], not b[1]), default=None)
+
+
+def violation(value: Value, limits: Limits) -> str | None:
+    """The keyword `value` breaks, or None. Lengths in UTF-16 units, as DataWeave's `sizeOf`; `pattern` is
+    unanchored, as in JSON Schema."""
+    if isinstance(value, str):
+        size: Decimal | None = Decimal(len(value.encode("utf-16-le")) // 2)
+        if broken := next((p for k, p in limits if k == "pattern" and not regex(p).search(value)), None):
+            return f"pattern {broken}"
+    elif isinstance(value, list):
+        size = Decimal(len(value))
+    else:
+        size = Decimal(str(value))
+        exact = Fraction(size)  # Decimal `%` fails on huge quotients (1E+400 % 0.25)
+        if step := next((m for k, m in limits if k == "multipleOf" and exact % Fraction(str(m)) != 0), None):
+            return f"multipleOf {step}"
+    low, high = bounds(limits)
+    if low is not None and (size < low[0] or (low[1] and size == low[0])):
+        return "lower bound"
+    if high is not None and (size > high[0] or (high[1] and size == high[0])):
+        return "upper bound"
+    return None
 
 
 class _Unsupported(Exception):
@@ -200,11 +297,16 @@ def _both(a: Type, b: Type) -> Type | None:
     if a == Prim("Any") or (a == Prim("Object") and isinstance(b, Obj)):
         return b
     match a, b:
+        case Prim(x, la), Prim(y, lb) if x == y:
+            limits = tuple(dict.fromkeys(la + lb))
+            return None if _invalid(limits) else Prim(x, limits)
         case Obj(), Obj():
             return _merged(a, b)
-        case Arr(x), Arr(y):
+        case Arr(x, la), Arr(y, lb):
             item = _intersection([x, y])
-            return None if isinstance(item, Opaque) and item.name == "empty intersection" else Arr(item)
+            limits = tuple(dict.fromkeys(la + lb))
+            empty = isinstance(item, Opaque) and item.name == "empty intersection"
+            return None if empty or _invalid(limits) else Arr(item, limits)
         case (Lit(value), Prim(name)) | (Prim(name), Lit(value)):
             return Lit(value) if _literal_kind(value) == name else None
     return None
@@ -243,17 +345,23 @@ def _options(type_: Type) -> tuple[Type, ...]:
 
 def show(type_: Type) -> str:
     match type_:
-        case Prim(name) | Opaque(name) | Ref(name):
+        case Prim(name, limits):
+            return f"{name} {_show_limits(limits)}" if limits else name
+        case Opaque(name) | Ref(name):
             return name
         case Lit(value):
             return json.dumps(value)
-        case Arr(item):
-            return f"Array<{show(item)}>"
+        case Arr(item, limits):
+            return f"Array<{show(item)}>" + (f" {_show_limits(limits)}" if limits else "")
         case Obj(fields, rest):
             parts = [_show_field(f) for f in fields + ((rest,) if rest is not None else ())]
             return "{" + ", ".join(parts) + "}"
         case Union(options):
             return " | ".join(show(option) for option in options)
+
+
+def _show_limits(limits: Limits) -> str:
+    return "{" + ", ".join(f"{k}: {json.dumps(v) if isinstance(v, str) else v}" for k, v in limits) + "}"
 
 
 def _show_field(f: Field) -> str:
@@ -329,8 +437,8 @@ def mismatch(value: Value, type_: Type, path: str = "$") -> str | None:
         case Lit(literal):
             ok = _number(value) and _number(literal) and Decimal(str(value)) == Decimal(str(literal))
             ok = ok or (value == literal and type(value) is type(literal))
-        case Arr(item):
-            if not isinstance(value, list) or isinstance(value, Repeated):
+        case Arr(item, limits):
+            if not isinstance(value, list) or isinstance(value, Repeated) or (limits and violation(value, limits)):
                 return _expected(path, type_, value)
             return next((m for i, v in enumerate(value) if (m := mismatch(v, item, f"{path}[{i}]"))), None)
         case Obj(fields, rest):
@@ -339,6 +447,8 @@ def mismatch(value: Value, type_: Type, path: str = "$") -> str | None:
             return _object_mismatch(value, fields, rest, path)
         case Union(options):
             ok = any(mismatch(value, option, path) is None for option in options)
+    if ok and isinstance(type_, Prim) and type_.limits:
+        ok = violation(value, type_.limits) is None
     return None if ok else _expected(path, type_, value)
 
 

@@ -111,3 +111,21 @@ def test_intersection_parameters(runner: Runner) -> None:
         if not o.passed
     }
     assert failed == {"label"}  # generated values are Sections to DataWeave (`checked`, `focus`)
+
+
+def test_metadata_limits_arguments_and_results(runner: Runner) -> None:
+    found = function_targets(runner, EXAMPLES / "modules/Pricing.dwl", EXAMPLES / "modules")
+    failed = {
+        (t.function, o.name, o.reason)
+        for t in found
+        if isinstance(t, FunctionTarget)
+        for o in check(t, runner, examples=100, seed=0)
+        if not o.passed
+    }
+    assert failed == {
+        (
+            "discount",
+            "returns Number {minimum: 0, multipleOf: 1}",
+            "$: expected Number {minimum: 0, multipleOf: 1}, got 0.99",
+        )
+    }
