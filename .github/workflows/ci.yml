@@ -14,5 +14,12 @@ jobs:
       - run: uv sync --locked
       - run: uv run ruff format --check .
       - run: uv run ruff check .
-      # End-to-end tests need DataWeave jars (WEAVECHECK_DW_LIB), which cannot be redistributed: they are skipped here.
-      - run: uv run pytest
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/weavecheck
+          key: dataweave-${{ hashFiles('src/weavecheck/download.py') }}
+      - run: uv run pytest  # downloads DataWeave jars on a cache miss

@@ -22,14 +22,16 @@ Status: alpha. Not affiliated with or endorsed by MuleSoft or Salesforce.
 
 - Python 3.14 and [uv](https://docs.astral.sh/uv/).
 - Java 17+.
-- The jars of a DataWeave runtime: a Mule 4 runtime folder, or its `services/mule-service-weave-*/lib`. weavecheck
-  does not ship them (they are not under an open-source license). Tested with DataWeave 2.9.
+- DataWeave runtime jars. weavecheck does not ship them (they are not under an open-source license): on first run it
+  downloads DataWeave 2.13.1 (`--dw-version` for another) and its dependencies from MuleSoft's public Maven repository
+  and Maven Central into `~/.cache/weavecheck` (`WEAVECHECK_CACHE`), checking SHA-1 sums. Their license is
+  MuleSoft's. Or use your own: `--dw-lib` / `WEAVECHECK_DW_LIB`, a Mule 4 runtime folder or its
+  `services/mule-service-weave-*/lib`. Tested with DataWeave 2.9.19 and 2.13.1.
 
 ## Run
 
 ```sh
 uv sync
-export WEAVECHECK_DW_LIB=PATH/TO/mule-runtime      # or --dw-lib
 uv run weavecheck examples/orders-xml               # all specs in a folder
 uv run weavecheck examples/modules/Strings.dwl      # every typed function of a module
 uv run weavecheck examples/refactor/new.spec.dwl --against examples/refactor/old.dwl
@@ -42,6 +44,7 @@ uv run weavecheck examples/refactor/new.spec.dwl --against examples/refactor/old
 | `--against OLD` | old script; its output is the spec body's second argument |
 | `--save DIR` | write each counterexample's inputs (and `values.json`, `reason.txt`) to files |
 | `--junit FILE` | JUnit XML report for CI: a test suite per target, a test case per check |
+| `--dw-lib DIR` / `--dw-version V` | own DataWeave jars / version to download (default 2.13.1) |
 | `--modules DIR` | extra import root; the nearest `src/main/resources`, else the file's folder, is one already |
 | `--timeout S` | seconds per evaluation (default 10); a hung engine is restarted |
 
@@ -112,13 +115,13 @@ only on code you trust.
 
 ## Tests
 
-`uv run pytest`; the end-to-end tests run only with `WEAVECHECK_DW_LIB` set. CI runs lint and unit tests.
+`uv run pytest` (end-to-end tests download DataWeave on first run, or use `WEAVECHECK_DW_LIB`).
 
 ## Next
 
 - Inputs typed from RAML/OAS/JSON Schema/XSD; more formats (YAML, flat files, Excel).
 - Arguments for function-typed and generic parameters; overloads.
-- Compare several DataWeave versions; Mule flows via MUnit.
+- Compare outputs across DataWeave versions; Mule flows via MUnit.
 
 ## License
 

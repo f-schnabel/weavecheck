@@ -14,6 +14,7 @@ from pathlib import Path
 
 from weavecheck import dwl, junit
 from weavecheck.check import Outcome, check
+from weavecheck.download import DW_VERSION
 from weavecheck.engine import Engine, EngineError, find_lib
 from weavecheck.formats import EXTENSIONS, Format
 from weavecheck.junit import Suite
@@ -37,7 +38,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--seed", type=_seed, default=0, help="random seed, or `random` (default 0: the same inputs every run)"
     )
-    parser.add_argument("--dw-lib", help="DataWeave jars: a Mule runtime folder or its weave service lib")
+    parser.add_argument(
+        "--dw-lib", help="DataWeave jars: a Mule runtime folder or its weave service lib (default: download them)"
+    )
+    parser.add_argument(
+        "--dw-version", default=DW_VERSION, help=f"DataWeave version to download (default {DW_VERSION})"
+    )
     parser.add_argument("--modules", type=Path, action="append", default=[], help="extra module root (repeatable)")
     parser.add_argument("--timeout", type=float, default=10.0, help="seconds per evaluation (default 10)")
     parser.add_argument("--save", type=Path, help="write each counterexample's inputs into this folder")
@@ -53,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.against and sum(_is_spec(p) for p in paths) != 1:
             raise SpecError("--against needs exactly one spec")
         roots = list(dict.fromkeys([*(p.resolve() for p in args.modules), *(dwl.module_root(p) for p in paths)]))
-        with Engine(find_lib(args.dw_lib), roots, args.timeout) as engine:
+        with Engine(find_lib(args.dw_lib, args.dw_version), roots, args.timeout) as engine:
             runner = Runner(engine)
             failed = sum(_run(path, runner, args, suites) for path in paths)
     except (SpecError, EngineError, OSError) as error:

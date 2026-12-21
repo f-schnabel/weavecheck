@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Self
 
+from weavecheck import download
 from weavecheck.types import read_json, to_json
 
 WORKER = Path(__file__).with_name("java") / "Worker.java"
@@ -52,11 +53,15 @@ class EngineError(RuntimeError):
     pass
 
 
-def find_lib(path: str | None) -> Path:
-    """The folder of DataWeave jars: given, from `WEAVECHECK_DW_LIB`, or inside a Mule runtime folder."""
+def find_lib(path: str | None, version: str = download.DW_VERSION) -> Path:
+    """The folder of DataWeave jars: given, from `WEAVECHECK_DW_LIB` (a Mule runtime or its weave lib), else
+    downloaded once into the cache."""
     given = path or os.environ.get("WEAVECHECK_DW_LIB")
     if not given:
-        raise EngineError("No DataWeave jars: pass --dw-lib or set WEAVECHECK_DW_LIB (a Mule runtime or its weave lib)")
+        try:
+            return download.ensure(version)
+        except download.DownloadError as error:
+            raise EngineError(f"{error}; or pass --dw-lib / set WEAVECHECK_DW_LIB") from error
     folder = Path(given)
     if any(folder.glob("runtime-2*.jar")):
         return folder

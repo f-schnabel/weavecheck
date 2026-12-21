@@ -1,6 +1,5 @@
-"""End-to-end runs of the bundled examples; need DataWeave jars in `WEAVECHECK_DW_LIB`."""
+"""End-to-end runs of the bundled examples; DataWeave jars from `WEAVECHECK_DW_LIB` or downloaded."""
 
-import os
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -12,7 +11,6 @@ from weavecheck.engine import Engine, find_lib
 from weavecheck.targets import FunctionTarget, Runner, function_targets, spec_target
 
 EXAMPLES = Path(__file__).parents[1] / "examples"
-pytestmark = pytest.mark.skipif(not os.environ.get("WEAVECHECK_DW_LIB"), reason="WEAVECHECK_DW_LIB not set")
 
 
 @pytest.fixture(scope="module")
