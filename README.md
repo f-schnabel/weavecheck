@@ -40,13 +40,11 @@ Status: alpha. Not affiliated with or endorsed by MuleSoft or Salesforce.
 
 ## Requirements
 
-- Python 3.14 and [uv](https://docs.astral.sh/uv/).
-- Java 17+.
-- DataWeave runtime jars. weavecheck does not ship them (they are not under an open-source license): on first run it
-  downloads DataWeave 2.13.1 (`--dw-version` for another) and its dependencies from MuleSoft's public Maven repository
-  and Maven Central into `~/.cache/weavecheck` (`WEAVECHECK_CACHE`), checking SHA-1 sums. Their license is
-  MuleSoft's. Or use your own: `--dw-lib` / `WEAVECHECK_DW_LIB`, a Mule 4 runtime folder or its
-  `services/mule-service-weave-*/lib`. Tested with DataWeave 2.9.19 and 2.13.1.
+- [uv](https://docs.astral.sh/uv/)
+- Java 17+ (a JDK, not just a JRE), from `JAVA_HOME` or `PATH`
+
+`uvx` gets Python if needed, and weavecheck downloads the DataWeave runtime on first run
+([details](#dataweave-runtime)).
 
 ## Run
 
@@ -73,6 +71,15 @@ For unreleased features, use `uv run weavecheck` from the repository root.
 | `--timeout S` | seconds per evaluation (default 10); a hung engine is restarted |
 
 Exit code: 0 all checks hold, 1 a check failed, 2 spec or engine error.
+
+### DataWeave runtime
+
+weavecheck does not ship the DataWeave jars: they are under MuleSoft's license, not an open-source one. On first run it
+downloads DataWeave 2.13.1 (`--dw-version` for another) and its dependencies from MuleSoft's public Maven repository
+and Maven Central into `~/.cache/weavecheck` (`WEAVECHECK_CACHE`), checking SHA-1 sums.
+
+To use your own jars, set `--dw-lib` or `WEAVECHECK_DW_LIB` to a Mule 4 runtime folder or its
+`services/mule-service-weave-*/lib`. Tested with DataWeave 2.9.19 and 2.13.1.
 
 ## Specs
 

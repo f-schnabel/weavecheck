@@ -18,6 +18,7 @@ from weavecheck import download, dwl
 from weavecheck.values import read_json, to_json
 
 WORKER = Path(__file__).with_name("java") / "Worker.java"
+NEEDS_JDK = "weavecheck needs a JDK 17+ (JAVA_HOME or PATH)"
 type Status = Literal["OK", "COMPILE", "RUNTIME", "TIMEOUT"]
 
 
@@ -87,6 +88,22 @@ def find_lib(path: str | None, version: str = download.DW_VERSION) -> Path:
     return libs[-1]
 
 
+def _java_problem(java: str) -> str | None:
+    """Why `java` cannot run the worker (it compiles `Worker.java`), or None if it is a JDK 17+."""
+    try:
+        listed = subprocess.run([java, "--list-modules"], capture_output=True, text=True, timeout=30, check=False)
+    except OSError:
+        return f"cannot run {java}"
+    except subprocess.TimeoutExpired:
+        return None
+    modules = dict(re.findall(r"^([\w.]+)@(\d+)", listed.stdout, re.MULTILINE))
+    if "java.base" not in modules:  # Java 8 has no modules
+        return f"{java} is older than 17 or broken"
+    if int(modules["java.base"]) < 17:
+        return f"{java} is Java {modules['java.base']}"
+    return None if "jdk.compiler" in modules else f"{java} is a JRE, without the compiler"
+
+
 class Engine:
     """Evaluates scripts in one JVM; restarts it after a timeout."""
 
@@ -109,27 +126,35 @@ class Engine:
         java_home = os.environ.get("JAVA_HOME")
         java = str(Path(java_home, "bin", "java")) if java_home else shutil.which("java") or "java"
         self.tmp = Path(tempfile.mkdtemp(prefix="weavecheck-"))
-        self.process = subprocess.Popen(
-            [
-                java,
-                "-Duser.language=en",
-                "-Duser.country=US",
-                "-Dfile.encoding=UTF-8",
-                f"-Djava.io.tmpdir={self.tmp}",
-                "-cp",
-                os.pathsep.join([str(self.lib / "*"), str(dwl.MODULES), *map(str, self.modules)]),
-                str(WORKER),
-            ],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            encoding="utf-8",
-        )
+        command = [
+            java,
+            "-Duser.language=en",
+            "-Duser.country=US",
+            "-Dfile.encoding=UTF-8",
+            f"-Djava.io.tmpdir={self.tmp}",
+            "-cp",
+            os.pathsep.join([str(self.lib / "*"), str(dwl.MODULES), *map(str, self.modules)]),
+            str(WORKER),
+        ]
+        try:
+            self.process = subprocess.Popen(
+                command,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+            )
+        except OSError as error:
+            self.close()
+            raise EngineError(f"{NEEDS_JDK}: cannot run {java}") from error
         self.lines = queue.Queue()
         threading.Thread(target=self._pump, args=(self.process, self.lines), daemon=True).start()
         ready = self._read(timeout=120)
         if ready is None or json.loads(ready).get("status") != "READY":
+            self.close()
+            if problem := _java_problem(java):
+                raise EngineError(f"{NEEDS_JDK}: {problem}")
             raise EngineError(f"DataWeave worker failed to start on {self.lib}")
 
     @staticmethod
